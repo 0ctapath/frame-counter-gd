@@ -1,40 +1,73 @@
-THIS IS AN AI PROJECT, THIS IS NOT A MOD THAT SHOULD BE TAKEN SERIOUSLY
 # FrameHUD (Geode / Windows / GD 2.2091)
 
-FrameHUD is an early development prototype for a combined Geometry Dash frame counter and frame-window tool.
+FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 
-## What this prototype currently does
+## Features
 
 - Displays the current gameplay frame using `int(levelTime * TPS) + 1`.
-- Counts press events during the current attempt.
-- Displays the frame gap between the last two press events.
-- Has settings for hiding the HUD and changing TPS (default: 240).
+- Counts live press events and displays the gap between the latest two press events.
+- Adds optional `IMPORT`, `PLAY`/`STOP`, and `STATS` controls to the level pause menu (not over live gameplay).
+- Imports modern binary GDR/GDR2 replay files and JSON replay files.
+- Replays imported input events, including press/release state and player 1/player 2 events.
+- Converts replay event frames from the recording TPS to the HUD's configured TPS.
 
-**Important:** `LAST GAP` is the distance between two consecutive press events. It is not the actual early/late frame window of an input. The automatic frame-window solver is not implemented in this first prototype. That solver needs deterministic replay and controlled input shifts (earlier/later) to measure each input's survivable range.
+**Important:** `STATS` reports press-event spacing. This is not the true early/late frame window of an input. Automatic survivability testing that shifts one input earlier/later and checks whether the run survives is not implemented yet.
+
+## Supported replay data
+
+### Binary GDR / GDR2
+
+The parser supports the modern GDR binary layout (the file starts with the ASCII `GDR` magic header and contains the versioned metadata/input sections), commonly saved with `.gdr` or `.gdr2` extensions. It reads replay frame rate, platformer mode, player identity, button, press/release state, and frame deltas.
+
+Very old pre-standard GDR files that do not use the modern `GDR` header/layout are not supported by this parser. Replays containing bot-specific extension data are skipped safely when importing; FrameHUD does not interpret custom extension fields.
+
+### JSON
+
+JSON files may use an object containing an `inputs`, `events`, `macro`, or `clicks` array, or a root-level array of events.
+
+Supported object event fields:
+- Frame: `frame`, `frameNumber`, `tick`, or `f`.
+- Button: `button`, `btn`, or `key`. Values may be 1/2/3 or `jump`/`left`/`right`.
+- Player: `player2`/`isPlayer2`, or `player: 1|2`.
+- State: `down`, `pressed`, or `isDown`; `action: "press"|"release"` is also recognized.
+- Recording rate: `framerate`, `fps`, or `tps` (defaults to 240).
+
+Compact array events may be `[frame, button, down]` or `[frame, button, player2, down]`.
+
+## In-game use
+
+1. Enter the level you want to play back.
+2. Pause the level to open the pause menu.
+3. Select **IMPORT** and choose a replay file.
+4. Check that the selected replay belongs to the level currently open.
+5. Select **PLAY**. FrameHUD closes the pause menu, restarts the current attempt, and begins injecting the saved inputs.
+6. Pause again and select **STOP** to stop playback, or **STATS** to see event counts and press spacing.
+
+Use playback only with a replay made for the same level and compatible game conditions. FrameHUD does not currently validate the level ID/name against the open level, reproduce random seeds, or correct physics differences. Nondeterministic triggers, physics bypass differences, and version mismatches can make playback diverge.
+
+The pause-menu replay controls can be hidden with the `show-replay-controls` setting. The live overlay can be hidden separately with `show-hud`.
 
 ## Requirements (Windows)
 
 1. Geometry Dash **2.2091** (Windows x64).
-2. A working Geode installation compatible with 2.2091 (Geode 6.1.0 was used as the target SDK binary version for this project).
+2. Geode SDK **6.1.0** compatible with GD 2.2091.
 3. Geode CLI.
 4. CMake **3.29 or newer**.
 5. LLVM/Clang and Ninja.
-6. Visual Studio 2022 or newer **Build Tools**, with **Desktop development with C++**, MSVC Build Tools, and a Windows SDK. LLVM does not include the Windows SDK or C runtime libraries, so the Visual Studio build tools are still needed.
+6. Visual Studio 2022 or newer **Build Tools**, with **Desktop development with C++**, MSVC Build Tools, and a Windows SDK.
 7. Git for Windows.
 
-The current Geode Windows setup guide recommends LLVM/Clang and Ninja. If you use Scoop, install them with:
+Install LLVM/Clang and Ninja (Scoop example):
 
 ```powershell
 scoop install llvm ninja
 ```
 
 Install Visual Studio Build Tools from: https://visualstudio.microsoft.com/downloads/
-(Scroll to **Tools for Visual Studio**.)
-
 Install CMake from: https://cmake.org/download/
 Install Git from: https://git-scm.com/download/win
 
-After installing tools, close all terminals and open a fresh one so PATH updates are loaded. Confirm these commands work:
+After installing tools, close all terminals and open a fresh one. Confirm these commands work:
 
 ```powershell
 cmake --version
@@ -46,34 +79,32 @@ geode --version
 
 ## Build (Windows)
 
-1. Run `geode sdk install` once if `GEODE_SDK` is not set. Close and reopen your terminal afterwards.
+1. Run `geode sdk install` once if `GEODE_SDK` is not set.
 2. Open the project folder.
 3. Run `build.bat`.
 
-The build script checks for the required tools, clears the previous `build` folder (which may contain the old incompatible NMake CMake cache), and runs `geode build --ninja`. This avoids the `NMake Makefiles` plus `x64` generator/platform mismatch shown by some Windows setups.
-
-You can also build manually from PowerShell in this project folder:
+The build script clears the previous CMake cache and builds with Ninja:
 
 ```powershell
-# Remove a previous CMake cache configured with another generator
 Remove-Item -Recurse -Force .\build -ErrorAction SilentlyContinue
-
-# Build using the Ninja generator
 geode build --ninja
 ```
 
-A successful build should produce a `.geode` package in the build output folder. If you created a Geode CLI profile, the CLI may install it to the game automatically. Otherwise, install the `.geode` file through Geode or copy it to your Geometry Dash Geode mods folder.
+A successful build should produce a `.geode` package in the build output folder. This v0.3 branch has not yet been compiled against your local Windows Geode SDK or tested in your Geometry Dash installation.
 
 ## Current limitations / next milestone
 
-- This prototype has not been compiled against your local Geode SDK or tested inside your Geometry Dash installation.
-- Frame-window analysis is the next major feature: record button down/up events, replay a completed run, shift one event earlier and later, and measure the first failing shift on both sides.
-- Levels with random/non-deterministic triggers can make replay analysis inconclusive; the finished tool should detect and report that rather than inventing a window value.
-- The first prototype only supports classic-level frame timing; platformer mode will need separate handling.
+- **Not yet build-verified:** the feature branch needs a Windows build with Geode SDK 6.1.0 and in-game validation before it should replace the working v0.1.3 build.
+- **No true input-window solver yet:** calculating an actual early/late window requires controlled playback tests that move one input at a time and verify survival through the next input. The STATS panel only calculates press spacing.
+- Replay playback timing and injected input behavior need in-game testing, especially with pause, death, dual mode, platformer mode, and physics bypass.
+- Level name/ID and RNG seed are parsed but are not yet checked/restored against the current level.
+- Bot-specific extension fields are skipped, not interpreted.
+- The parser rejects unsupported or malformed files rather than attempting to guess their event layout.
 
 ## Useful references
 
-- Geode required C++ tools (Windows): https://github.com/geode-sdk/docs/blob/main/getting-started/cpp-stuff.md
+- Geode Windows C++ setup: https://github.com/geode-sdk/docs/blob/main/getting-started/cpp-stuff.md
 - Geode create/build guide: https://github.com/geode-sdk/docs/blob/main/getting-started/create-mod.md
 - Geode SDK setup: https://github.com/geode-sdk/docs/blob/main/getting-started/sdk.md
+- GDR format reference: https://github.com/maxnut/GDReplayFormat
 - Geode releases: https://github.com/geode-sdk/geode/releases

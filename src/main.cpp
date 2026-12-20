@@ -451,16 +451,18 @@ namespace {
         auto sample = captureWindowSample(layer);
         if (!sample.valid) return;
 
+        const auto interval = Mod::get()->getSettingValue<int64_t>("window-checkpoint-interval");
+        const auto step = static_cast<uint64_t>(std::clamp<int64_t>(interval, 10, 120));
         auto checkpoint = layer->createCheckpoint();
         if (!checkpoint) {
             ++g_windowCheckpointFailures;
+            g_windowNextCheckpointFrame = frame + step;
             return;
         }
 
         checkpoint->retain();
         g_windowCheckpoints.push_back({checkpoint, frame, sample, true});
-        const auto interval = Mod::get()->getSettingValue<int64_t>("window-checkpoint-interval");
-        g_windowNextCheckpointFrame = frame + static_cast<uint64_t>(std::clamp<int64_t>(interval, 10, 120));
+        g_windowNextCheckpointFrame = frame + step;
     }
 
     std::array<std::array<bool, 4>, 2> windowHeldStateAt(uint64_t frame) {
@@ -961,6 +963,8 @@ namespace {
         layer->resetLevel();
         g_startingReplay = false;
 
+        g_windowCurrentFrameFloat = 0.0;
+        g_windowLastProcessedFrame = 0;
         g_replayStartTickBase = layer->m_tickIndex;
         g_replayStartOffset = 0;
         g_replaySkipBeforeFrame = 0;
@@ -1196,8 +1200,8 @@ namespace {
             g_startingReplay = true;
             layer->togglePracticeMode(true);
             g_startingReplay = false;
-            layer->m_isPracticeMode = false;
         }
+        layer->m_isPracticeMode = false;
 
         clearWindowCheckpoints(layer);
         g_windowReferenceSamples.clear();

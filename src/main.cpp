@@ -32,7 +32,7 @@ namespace {
     bool g_injectingReplayInput = false;
     bool g_startingReplay = false;
     size_t g_replayIndex = 0;
-    uint64_t g_playbackStartFrame = 0;
+    uint64_t g_replayStartOffset = 0;
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
     std::string g_replayStatus = "NO REPLAY";
 
@@ -177,6 +177,23 @@ namespace {
         );
     }
 
+    uint64_t calculateReplayStartOffset(PlayLayer* layer) {
+        if (!layer || !layer->m_startPosObject || g_replay.platformer) return 0;
+
+        const auto startPos = layer->m_startPosObject->getPosition();
+        const float startTime = layer->timeForPos(startPos, 0, 0, false, 0);
+        if (!std::isfinite(startTime) || startTime <= 0.f) return 0;
+
+        const auto offset = static_cast<uint64_t>(std::llround(
+            static_cast<double>(startTime) * g_replay.framerate
+        ));
+
+        // If this replay is shorter than the StartPos offset, it was likely
+        // recorded from that StartPos already, so its frame numbers are local.
+        if (g_replay.lastFrame < offset) return 0;
+        return offset;
+    }
+
     void startReplayPlayback() {
         if (!g_replayLoaded || g_replay.inputs.empty()) {
             showAlert("FrameHUD Replay", "Import a replay file before pressing PLAY.");
@@ -187,26 +204,49 @@ namespace {
             return;
         }
 
-        releaseHeldButtons(g_activePlayLayer);
+        auto layer = g_activePlayLayer;
+        releaseHeldButtons(layer);
+
+        // Reset to the currently selected editor StartPos, then align the
+        // replay timeline to that spawn position.
         g_startingReplay = true;
-        g_activePlayLayer->resetLevel();
+        layer->resetLevel();
         g_startingReplay = false;
 
-        // Some GD 2.2.0.91 states can leave m_currentProgress non-zero after
-        // resetting from the pause layer. Anchor this replay to the progress
-        // value immediately after reset so recorded frame 0 always starts here.
-        g_playbackStartFrame = static_cast<uint64_t>(
-            std::max<int64_t>(0, g_activePlayLayer->m_gameState.m_currentProgress)
-        );
-
+        g_replayStartOffset = calculateReplayStartOffset(layer);
         g_replayIndex = 0;
         g_heldButtons = {};
+
+        // Seek past events before the StartPos and restore any button that
+        // was already held at the spawn point (important for ship/wave holds).
+        const bool twoPlayerLevel =
+            layer->m_levelSettings && layer->m_levelSettings->m_twoPlayerMode;
+        while (g_replayIndex < g_replay.inputs.size() &&
+               g_replay.inputs[g_replayIndex].frame < g_replayStartOffset) {
+            auto const& event = g_replay.inputs[g_replayIndex];
+            const bool isPlayer2 = event.player2 && twoPlayerLevel;
+            const size_t player = isPlayer2 ? 1 : 0;
+            const int button = std::clamp<int>(event.button, 1, 3);
+            g_heldButtons[player][button] = event.down;
+            ++g_replayIndex;
+        }
+
+        g_injectingReplayInput = true;
+        for (size_t player = 0; player < g_heldButtons.size(); ++player) {
+            for (int button = 1; button <= 3; ++button) {
+                if (g_heldButtons[player][button]) {
+                    layer->handleButton(true, button, player == 0);
+                }
+            }
+        }
+        g_injectingReplayInput = false;
+
         g_finishPending = false;
         g_playingReplay = true;
-        g_replayStatus = "PLAYING";
+        g_replayStatus = fmt::format("PLAYING (START OFFSET {}F)", g_replayStartOffset);
     }
 
-    void processReplayFrame(PlayLayer* layer, uint64_t currentFrame) {
+    void processReplayFrame(PlayLayer* layer) {
         if (!g_playingReplay || !layer) return;
 
         // Give the final queued press/release one command step to be consumed
@@ -224,17 +264,16 @@ namespace {
             return;
         }
 
-        // GD's command-progress counter advances on simulation steps. GDR uses
-        // frame numbers from zero, so convert the source TPS into the counter's
-        // configured tick-rate scale before dispatching due events.
-        const double scale = static_cast<double>(configuredTPS()) / g_replay.framerate;
+        // GDR frames are ticks at the replay's recorded TPS. Convert the
+        // level's elapsed time into that frame timeline. This avoids using
+        // the HUD TPS setting and GD's doubled m_currentProgress counter.
+        const double replayFrameNow =
+            static_cast<double>(g_replayStartOffset) +
+            static_cast<double>(layer->m_gameState.m_levelTime) * g_replay.framerate;
 
         while (g_replayIndex < g_replay.inputs.size()) {
             auto const& event = g_replay.inputs[g_replayIndex];
-            const auto targetFrame = static_cast<uint64_t>(std::llround(
-                static_cast<double>(event.frame) * scale
-            ));
-            if (targetFrame >= currentFrame) break;
+            if (static_cast<double>(event.frame) > replayFrameNow) break;
 
             // Some levels report a false P2 flag even in solo play. Only
             // route player-2 events to P2 when the level is configured for 2P.
@@ -412,13 +451,7 @@ class $modify(FrameHUDBaseLayer, GJBaseGameLayer) {
 
         auto layer = g_activePlayLayer;
         if (layer && static_cast<GJBaseGameLayer*>(layer) == this && g_playingReplay) {
-            const auto progress = static_cast<uint64_t>(
-                std::max<int64_t>(0, m_gameState.m_currentProgress)
-            );
-            const auto replayFrame = progress >= g_playbackStartFrame
-                ? progress - g_playbackStartFrame
-                : 0;
-            processReplayFrame(layer, replayFrame);
+            processReplayFrame(layer);
         }
     }
 

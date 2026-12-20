@@ -693,7 +693,7 @@ namespace {
         }
 
         report += fmt::format(
-            "Average {:.2f}F | scan-limit hits {}",
+            "Average {:.2f}F | search bounds reached {}",
             averageWindow, cappedCount
         );
         showAlert("Frame Window Counter", report);
@@ -917,7 +917,16 @@ namespace {
         // replay, count all nearby offsets. Some macros can have a valid
         // shifted timing even when their imported timestamp itself is invalid.
         if (g_windowSearchSide == 2) {
-            if (success) ++g_windowResults.back().width;
+            if (success) {
+                ++g_windowResults.back().width;
+                const int testedOffset = g_windowLinearOffsets[g_windowLinearCursor];
+                if (testedOffset == -g_windowEarlyMax && g_windowEarlyMax > 0) {
+                    g_windowResults.back().cappedEarly = true;
+                }
+                if (testedOffset == g_windowLateMax && g_windowLateMax > 0) {
+                    g_windowResults.back().cappedLate = true;
+                }
+            }
             ++g_windowLinearCursor;
             if (g_windowLinearCursor < g_windowLinearOffsets.size()) {
                 g_windowCandidateOffset = g_windowLinearOffsets[g_windowLinearCursor];

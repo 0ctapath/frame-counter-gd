@@ -41,6 +41,8 @@ namespace {
     // For full-level recordings, ignore inputs that occurred before the selected StartPos.
     uint64_t g_replaySkipBeforeFrame = 0;
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
+    bool g_windowTimeScaleActive = false;
+    float g_windowOriginalTimeScale = 1.f;
 
     constexpr int FRAME_WINDOW_SCAN_RADIUS = 6;
     constexpr int FRAME_WINDOW_VALIDATION_EVENTS = 3;
@@ -117,7 +119,32 @@ namespace {
         g_injectingReplayInput = false;
     }
 
+    void setFrameWindowTimeScale(bool enabled) {
+        auto director = CCDirector::sharedDirector();
+        auto scheduler = director ? director->getScheduler() : nullptr;
+
+        if (enabled) {
+            if (g_windowTimeScaleActive || !scheduler) return;
+
+            g_windowOriginalTimeScale = scheduler->getTimeScale();
+            const double multiplier = std::clamp(
+                Mod::get()->getSettingValue<double>("window-analysis-speed"),
+                1.0, 4.0
+            );
+            scheduler->setTimeScale(
+                g_windowOriginalTimeScale * static_cast<float>(multiplier)
+            );
+            g_windowTimeScaleActive = true;
+            return;
+        }
+
+        if (!g_windowTimeScaleActive) return;
+        if (scheduler) scheduler->setTimeScale(g_windowOriginalTimeScale);
+        g_windowTimeScaleActive = false;
+    }
+
     void stopReplayPlayback(bool showMessage = false) {
+        setFrameWindowTimeScale(false);
         releaseHeldButtons(g_activePlayLayer);
         g_playingReplay = false;
         g_finishPending = false;
@@ -513,6 +540,7 @@ namespace {
                 g_analyzingWindows = false;
                 g_windowRestartPending = false;
                 g_playingReplay = false;
+                setFrameWindowTimeScale(false);
                 releaseHeldButtons(layer);
                 g_replayStatus = "WINDOW ANALYSIS COMPLETE";
                 showFrameWindowResults();
@@ -633,6 +661,7 @@ namespace {
         g_windowTryNegativeNext = true;
         g_windowRestartPending = false;
         g_analyzingWindows = true;
+        setFrameWindowTimeScale(true);
         beginFrameWindowCandidate(layer);
     }
 
@@ -642,6 +671,7 @@ namespace {
         g_analyzingWindows = false;
         g_windowRestartPending = false;
         g_playingReplay = false;
+        setFrameWindowTimeScale(false);
         releaseHeldButtons(layer);
         g_replayStatus = "WINDOW ANALYSIS CANCELLED";
     }

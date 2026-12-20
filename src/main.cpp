@@ -1464,6 +1464,48 @@ class $modify(FrameHUDPauseLayer, PauseLayer) {
 };
 
 class $modify(FrameHUDBaseLayer, GJBaseGameLayer) {
+    // During analysis, drive the original game simulation with exact fixed
+    // 240 TPS updates. This is not a global scheduler speedhack: every extra
+    // tick is a real game update with its own physics and command processing.
+    void update(float dt) {
+        auto layer = g_activePlayLayer;
+        if (layer && static_cast<GJBaseGameLayer*>(layer) == this &&
+            g_analyzingWindows && !layer->m_isPaused && !g_windowBatchTick) {
+            double budgetMs = Mod::get()->getSettingValue<double>("window-scan-budget-ms");
+            budgetMs = std::clamp(budgetMs, 2.0, 16.0);
+            const auto startTime = std::chrono::steady_clock::now();
+
+            do {
+                g_windowBatchTick = true;
+                GJBaseGameLayer::update(1.0f / 240.0f);
+                g_windowBatchTick = false;
+
+                afterWindowTick(layer);
+                if (g_windowRestartPending) {
+                    advanceFrameWindowAnalysis(layer);
+                }
+
+                const double elapsedMs = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - startTime
+                ).count();
+                if (elapsedMs >= budgetMs || !g_analyzingWindows || layer->m_isPaused) {
+                    break;
+                }
+            } while (true);
+            return;
+        }
+
+        GJBaseGameLayer::update(dt);
+    }
+
+    // The scan's fixed-step driver asks for exactly one 240 TPS physics step
+    // per call, regardless of the rendered frame rate.
+    double getModifiedDelta(float dt) {
+        const double original = GJBaseGameLayer::getModifiedDelta(dt);
+        if (g_windowBatchTick) return 1.0 / 240.0;
+        return original;
+    }
+
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         // Inject just before GD consumes this command step. Calling handleButton
         // after the original function applies the input one command too late.

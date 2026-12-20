@@ -32,7 +32,10 @@ namespace {
     bool g_injectingReplayInput = false;
     bool g_startingReplay = false;
     size_t g_replayIndex = 0;
+    // Replay-local frame zero mapped onto the level's absolute time line.
     uint64_t g_replayStartOffset = 0;
+    // For full-level recordings, ignore inputs that occurred before the selected StartPos.
+    uint64_t g_replaySkipBeforeFrame = 0;
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
     std::string g_replayStatus = "NO REPLAY";
 
@@ -190,15 +193,8 @@ namespace {
             static_cast<double>(startTime) * g_replay.framerate
         ));
 
-        // Use the recorded replay duration, not just the last input event.
-        // A replay can contain a long held input or trailing idle time after
-        // its final event. If the full recording is clearly shorter than the
-        // level timeline up to this StartPos, its frames are StartPos-local.
-        const uint64_t replayDuration = std::max(g_replay.durationFrames, g_replay.lastFrame);
-        const uint64_t tolerance = std::max<uint64_t>(
-            1, static_cast<uint64_t>(std::llround(g_replay.framerate * 0.25))
-        );
-        if (replayDuration < offset && offset - replayDuration > tolerance) return 0;
+        // This is the StartPos's location on the level's absolute timeline.
+        // The caller decides whether imported frames are absolute or local.
         return offset;
     }
 
@@ -219,6 +215,21 @@ namespace {
         // player at that spawn, and may update internal StartPos state.
         const bool hasSelectedStartPos = layer->m_startPosObject && !g_replay.platformer;
         const uint64_t selectedStartOffset = calculateReplayStartOffset(layer);
+        const uint64_t replayDurationFrames = std::max(
+            g_replay.durationFrames, g_replay.lastFrame
+        );
+        const uint64_t startPosTolerance = std::max<uint64_t>(
+            1, static_cast<uint64_t>(std::llround(g_replay.framerate * 0.25))
+        );
+
+        // A short recording compared with the StartPos's absolute level time
+        // was likely recorded directly from that StartPos, so its frame zero
+        // must be aligned to the StartPos. Otherwise it is a full-level replay
+        // and earlier events should be skipped.
+        const bool replayUsesLocalTimeline =
+            hasSelectedStartPos &&
+            selectedStartOffset > replayDurationFrames &&
+            selectedStartOffset - replayDurationFrames > startPosTolerance;
 
         // PlayLayer::resetLevel uses its selected m_startPosObject when
         // positioning the player, so this resets to the editor StartPos rather
@@ -227,7 +238,9 @@ namespace {
         layer->resetLevel();
         g_startingReplay = false;
 
-        g_replayStartOffset = selectedStartOffset;
+        g_replayStartOffset = replayUsesLocalTimeline ? selectedStartOffset : 0;
+        g_replaySkipBeforeFrame =
+            hasSelectedStartPos && !replayUsesLocalTimeline ? selectedStartOffset : 0;
         g_replayIndex = 0;
         g_heldButtons = {};
 
@@ -236,7 +249,7 @@ namespace {
         const bool twoPlayerLevel =
             layer->m_levelSettings && layer->m_levelSettings->m_twoPlayerMode;
         while (g_replayIndex < g_replay.inputs.size() &&
-               g_replay.inputs[g_replayIndex].frame < g_replayStartOffset) {
+               g_replay.inputs[g_replayIndex].frame < g_replaySkipBeforeFrame) {
             auto const& event = g_replay.inputs[g_replayIndex];
             const bool isPlayer2 = event.player2 && twoPlayerLevel;
             const size_t player = isPlayer2 ? 1 : 0;
@@ -257,10 +270,14 @@ namespace {
 
         g_finishPending = false;
         g_playingReplay = true;
-        if (hasSelectedStartPos && g_replayStartOffset == 0) {
-            g_replayStatus = "PLAYING (LOCAL STARTPOS TIMELINE)";
+        if (hasSelectedStartPos && replayUsesLocalTimeline) {
+            g_replayStatus = fmt::format(
+                "PLAYING (LOCAL STARTPOS +{}F)", g_replayStartOffset
+            );
         } else if (hasSelectedStartPos) {
-            g_replayStatus = fmt::format("PLAYING (LEVEL OFFSET {}F)", g_replayStartOffset);
+            g_replayStatus = fmt::format(
+                "PLAYING (LEVEL TIMELINE, SKIP {}F)", g_replaySkipBeforeFrame
+            );
         } else {
             g_replayStatus = "PLAYING";
         }
@@ -284,12 +301,15 @@ namespace {
             return;
         }
 
-        // GDR frames are ticks at the replay's recorded TPS. Convert the
-        // level's elapsed time into that frame timeline. This avoids using
-        // the HUD TPS setting and GD's doubled m_currentProgress counter.
-        const double replayFrameNow =
-            static_cast<double>(g_replayStartOffset) +
+        // GD keeps m_levelTime on the level's absolute zero-based timeline
+        // even when a StartPos is selected. Full-level recordings use that
+        // timeline directly; StartPos-local recordings subtract their spawn
+        // time so their frame zero lines up with the selected StartPos.
+        const double absoluteLevelFrameNow =
             static_cast<double>(layer->m_gameState.m_levelTime) * g_replay.framerate;
+        const double replayFrameNow = std::max(
+            0.0, absoluteLevelFrameNow - static_cast<double>(g_replayStartOffset)
+        );
 
         while (g_replayIndex < g_replay.inputs.size()) {
             auto const& event = g_replay.inputs[g_replayIndex];

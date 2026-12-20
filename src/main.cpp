@@ -119,10 +119,11 @@ namespace {
             showAlert(
                 "Replay Imported",
                 fmt::format(
-                    "Format: {}\nInputs: {}\nRecording TPS: {:.2f}\nLast input frame: {}\nLevel: {}\n\nPress PLAY to start playback.",
+                    "Format: {}\nInputs: {}\nRecording TPS: {:.2f}\nReplay duration: {:.2f}s\nLast input frame: {}\nLevel: {}\n\nPress PLAY to start playback.",
                     g_replay.format,
                     g_replay.inputs.size(),
                     g_replay.framerate,
+                    static_cast<double>(g_replay.durationFrames) / g_replay.framerate,
                     g_replay.lastFrame,
                     g_replay.levelName.empty() ? "Unknown" : g_replay.levelName
                 )
@@ -166,12 +167,13 @@ namespace {
         showAlert(
             "Replay Analysis",
             fmt::format(
-                "Format: {}\nTotal input events: {}\nPress events: {}\nRecording TPS: {:.2f}\nDuration to last input: {:.2f}s\n{}\n\nImportant: press spacing is not an early/late frame window. True input windows require controlled replay tests that shift one input at a time and verify survival on the same deterministic level run.",
+                "Format: {}\nTotal input events: {}\nPress events: {}\nRecording TPS: {:.2f}\nReplay duration: {:.2f}s\nLast input frame: {}\n{}\n\nImportant: press spacing is not an early/late frame window. True input windows require controlled replay tests that shift one input at a time and verify survival on the same deterministic level run.",
                 g_replay.format,
                 g_replay.inputs.size(),
                 pressFrames.size(),
                 g_replay.framerate,
-                static_cast<double>(g_replay.lastFrame) / g_replay.framerate,
+                static_cast<double>(g_replay.durationFrames) / g_replay.framerate,
+                g_replay.lastFrame,
                 gaps
             )
         );
@@ -188,9 +190,15 @@ namespace {
             static_cast<double>(startTime) * g_replay.framerate
         ));
 
-        // If this replay is shorter than the StartPos offset, it was likely
-        // recorded from that StartPos already, so its frame numbers are local.
-        if (g_replay.lastFrame < offset) return 0;
+        // Use the recorded replay duration, not just the last input event.
+        // A replay can contain a long held input or trailing idle time after
+        // its final event. If the full recording is clearly shorter than the
+        // level timeline up to this StartPos, its frames are StartPos-local.
+        const uint64_t replayDuration = std::max(g_replay.durationFrames, g_replay.lastFrame);
+        const uint64_t tolerance = std::max<uint64_t>(
+            1, static_cast<uint64_t>(std::llround(g_replay.framerate * 0.25))
+        );
+        if (replayDuration < offset && offset - replayDuration > tolerance) return 0;
         return offset;
     }
 
@@ -207,13 +215,19 @@ namespace {
         auto layer = g_activePlayLayer;
         releaseHeldButtons(layer);
 
-        // Reset to the currently selected editor StartPos, then align the
-        // replay timeline to that spawn position.
+        // Read the selected StartPos before resetting. The reset prepares the
+        // player at that spawn, and may update internal StartPos state.
+        const bool hasSelectedStartPos = layer->m_startPosObject && !g_replay.platformer;
+        const uint64_t selectedStartOffset = calculateReplayStartOffset(layer);
+
+        // PlayLayer::resetLevel uses its selected m_startPosObject when
+        // positioning the player, so this resets to the editor StartPos rather
+        // than forcing the level's beginning.
         g_startingReplay = true;
         layer->resetLevel();
         g_startingReplay = false;
 
-        g_replayStartOffset = calculateReplayStartOffset(layer);
+        g_replayStartOffset = selectedStartOffset;
         g_replayIndex = 0;
         g_heldButtons = {};
 
@@ -243,14 +257,20 @@ namespace {
 
         g_finishPending = false;
         g_playingReplay = true;
-        g_replayStatus = fmt::format("PLAYING (START OFFSET {}F)", g_replayStartOffset);
+        if (hasSelectedStartPos && g_replayStartOffset == 0) {
+            g_replayStatus = "PLAYING (LOCAL STARTPOS TIMELINE)";
+        } else if (hasSelectedStartPos) {
+            g_replayStatus = fmt::format("PLAYING (LEVEL OFFSET {}F)", g_replayStartOffset);
+        } else {
+            g_replayStatus = "PLAYING";
+        }
     }
 
     void processReplayFrame(PlayLayer* layer) {
         if (!g_playingReplay || !layer) return;
 
-        // Give the final queued press/release one command step to be consumed
-        // before clearing any buttons that a file left held.
+        // Keep the final button state active through the replay's recorded
+        // duration. Only release held buttons after that tail has elapsed.
         if (g_finishPending) {
             releaseHeldButtons(layer);
             g_finishPending = false;
@@ -291,7 +311,11 @@ namespace {
             ++g_replayIndex;
         }
 
-        if (g_replayIndex >= g_replay.inputs.size()) {
+        const uint64_t replayDurationFrames = std::max(
+            g_replay.durationFrames, g_replay.lastFrame
+        );
+        if (g_replayIndex >= g_replay.inputs.size() &&
+            replayFrameNow >= static_cast<double>(replayDurationFrames)) {
             g_finishPending = true;
             g_replayStatus = "FINISHING";
         }

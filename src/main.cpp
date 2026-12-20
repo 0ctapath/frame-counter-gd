@@ -771,6 +771,9 @@ namespace {
         }
 
         if (!restoredCheckpoint) {
+            if (g_windowHasChosenCheckpoint) {
+                g_windowHasChosenCheckpoint = false;
+            }
             resetWindowReplayToSpawn(layer);
             g_windowCandidateFallbackUsed = true;
         } else {
@@ -1076,6 +1079,7 @@ namespace {
                 auto& checkpoint = g_windowCheckpoints[g_windowChosenCheckpoint];
                 checkpoint.valid = false;
                 ++g_windowCheckpointFailures;
+                g_windowHasChosenCheckpoint = false;
                 resetWindowReplayToSpawn(layer);
                 g_windowCandidateFromCheckpoint = false;
                 g_windowCandidateFallbackUsed = true;
@@ -1103,6 +1107,7 @@ namespace {
                     auto& checkpoint = g_windowCheckpoints[g_windowChosenCheckpoint];
                     checkpoint.valid = false;
                     ++g_windowCheckpointFailures;
+                    g_windowHasChosenCheckpoint = false;
                     resetWindowReplayToSpawn(layer);
                     g_windowCandidateFromCheckpoint = false;
                     g_windowCandidateFallbackUsed = true;

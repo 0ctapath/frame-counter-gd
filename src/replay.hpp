@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <utility>
 
 #include <matjson.hpp>
 
@@ -109,7 +110,7 @@ namespace framehud {
         if (output.framerate <= 0.0) {
             output.framerate = jsonNumber(metadata, {"framerate", "fps", "tps"}, 240.0);
         }
-        if (!std::isfinite(output.framerate) || output.framerate <= 0.0 || output.framerate > 2000.0) {
+        if (!std::isfinite(output.framerate) || output.framerate < 1.0 || output.framerate > 2000.0) {
             error = "The JSON replay has an invalid frame rate.";
             return false;
         }
@@ -300,7 +301,7 @@ namespace framehud {
             return false;
         }
 
-        if (!std::isfinite(framerate) || framerate <= 0.0 || framerate > 2000.0) {
+        if (!std::isfinite(framerate) || framerate < 1.0 || framerate > 2000.0) {
             error = "The GDR replay contains an invalid frame rate.";
             return false;
         }
@@ -359,6 +360,10 @@ namespace framehud {
                 return false;
             }
             playerFrames[playerIndex] += delta;
+            if (playerFrames[playerIndex] > 9'000'000'000'000'000ULL) {
+                error = "The GDR replay contains an unreasonable frame number.";
+                return false;
+            }
 
             // In platformer replays button 0 is the "none" value, not jump.
             if (output.platformer && button == 0) {

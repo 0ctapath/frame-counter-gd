@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <functional>
 #include <string>
 
 #include "replay.hpp"
@@ -273,21 +272,25 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
                 menu->setPosition({winSize.width - 44.f, winSize.height - 52.f});
                 menu->setZOrder(1001);
 
-                auto makeItem = [](char const* text, std::function<void()> callback) {
-                    auto label = CCLabelBMFont::create(text, "bigFont.fnt");
-                    if (!label) return static_cast<CCMenuItemSpriteExtra*>(nullptr);
-                    label->setScale(0.34f);
-                    return CCMenuItemExt::createSpriteExtra(label, [callback = std::move(callback)](CCMenuItemSpriteExtra*) {
-                        callback();
-                    });
-                };
+                auto importLabel = CCLabelBMFont::create("IMPORT", "bigFont.fnt");
+                auto playLabel = CCLabelBMFont::create("PLAY", "bigFont.fnt");
+                auto statsLabel = CCLabelBMFont::create("STATS", "bigFont.fnt");
+                if (importLabel) importLabel->setScale(0.34f);
+                if (playLabel) playLabel->setScale(0.34f);
+                if (statsLabel) statsLabel->setScale(0.34f);
 
-                auto importItem = makeItem("IMPORT", [] { importReplayFile(); });
-                auto playItem = makeItem("PLAY", [] {
-                    if (g_playingReplay) stopReplayPlayback(true);
-                    else startReplayPlayback();
-                });
-                auto statsItem = makeItem("STATS", [] { showReplayStats(); });
+                auto importItem = importLabel ? CCMenuItemExt::createSpriteExtra(
+                    importLabel, [](CCMenuItemSpriteExtra*) { importReplayFile(); }
+                ) : nullptr;
+                auto playItem = playLabel ? CCMenuItemExt::createSpriteExtra(
+                    playLabel, [](CCMenuItemSpriteExtra*) {
+                        if (g_playingReplay) stopReplayPlayback(true);
+                        else startReplayPlayback();
+                    }
+                ) : nullptr;
+                auto statsItem = statsLabel ? CCMenuItemExt::createSpriteExtra(
+                    statsLabel, [](CCMenuItemSpriteExtra*) { showReplayStats(); }
+                ) : nullptr;
 
                 if (importItem) {
                     importItem->setPosition({0.f, 0.f});

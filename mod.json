@@ -1,0 +1,31 @@
+{
+    "geode": "6.1.0",
+    "gd": {
+        "win": "2.2091"
+    },
+    "id": "example.framehud",
+    "name": "FrameHUD",
+    "version": "v0.1.3",
+    "developer": "FrameHUD Project",
+    "description": "A Geometry Dash frame HUD prototype with live frame and click timing display.",
+    "tags": [
+        "gameplay",
+        "utility"
+    ],
+    "settings": {
+        "show-hud": {
+            "name": "Show HUD",
+            "description": "Show the live frame and click timing overlay during gameplay.",
+            "type": "bool",
+            "default": true
+        },
+        "ticks-per-second": {
+            "name": "Ticks Per Second",
+            "description": "Frame timing rate used by the HUD. 240 is the standard Geometry Dash physics tick rate.",
+            "type": "int",
+            "default": 240,
+            "min": 1,
+            "max": 1000
+        }
+    }
+}

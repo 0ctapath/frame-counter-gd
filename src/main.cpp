@@ -41,10 +41,12 @@ namespace {
     // For full-level recordings, ignore inputs that occurred before the selected StartPos.
     uint64_t g_replaySkipBeforeFrame = 0;
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
-    bool g_windowTimeScaleActive = false;
-    float g_windowOriginalTimeScale = 1.f;
 
-    constexpr int FRAME_WINDOW_SCAN_RADIUS = 6;
+    constexpr int FRAME_WINDOW_MAX_SCAN_RADIUS = 6;
+    int configuredWindowScanRadius() {
+        const auto value = Mod::get()->getSettingValue<int64_t>("window-scan-radius");
+        return static_cast<int>(std::clamp<int64_t>(value, 1, FRAME_WINDOW_MAX_SCAN_RADIUS));
+    }
     constexpr int FRAME_WINDOW_VALIDATION_EVENTS = 3;
     constexpr uint64_t FRAME_WINDOW_VALIDATION_TAIL = 16;
     constexpr int RESET_SETTLE_TICKS = 32;
@@ -119,32 +121,7 @@ namespace {
         g_injectingReplayInput = false;
     }
 
-    void setFrameWindowTimeScale(bool enabled) {
-        auto director = CCDirector::sharedDirector();
-        auto scheduler = director ? director->getScheduler() : nullptr;
-
-        if (enabled) {
-            if (g_windowTimeScaleActive || !scheduler) return;
-
-            g_windowOriginalTimeScale = scheduler->getTimeScale();
-            const double multiplier = std::clamp(
-                Mod::get()->getSettingValue<double>("window-analysis-speed"),
-                1.0, 4.0
-            );
-            scheduler->setTimeScale(
-                g_windowOriginalTimeScale * static_cast<float>(multiplier)
-            );
-            g_windowTimeScaleActive = true;
-            return;
-        }
-
-        if (!g_windowTimeScaleActive) return;
-        if (scheduler) scheduler->setTimeScale(g_windowOriginalTimeScale);
-        g_windowTimeScaleActive = false;
-    }
-
     void stopReplayPlayback(bool showMessage = false) {
-        setFrameWindowTimeScale(false);
         releaseHeldButtons(g_activePlayLayer);
         g_playingReplay = false;
         g_finishPending = false;
@@ -374,9 +351,9 @@ namespace {
     }
 
     void showFrameWindowResults() {
-        std::array<size_t, FRAME_WINDOW_SCAN_RADIUS * 2 + 2> histogram{};
+        std::array<size_t, FRAME_WINDOW_MAX_SCAN_RADIUS * 2 + 1> histogram{};
         size_t noBaseline = 0;
-        size_t totalWidth = 0;
+        size_t totalLeeway = 0;
         size_t pressCount = 0;
         size_t releaseCount = 0;
 
@@ -384,40 +361,43 @@ namespace {
             if (result.down) ++pressCount;
             else ++releaseCount;
 
-            if (!result.baselineValid || result.width <= 0) {
+            if (!result.baselineValid) {
                 ++noBaseline;
                 continue;
             }
 
-            const auto bin = static_cast<size_t>(std::min(
-                result.width, FRAME_WINDOW_SCAN_RADIUS * 2 + 1
+            const auto bin = static_cast<size_t>(std::clamp(
+                result.width, 0, FRAME_WINDOW_MAX_SCAN_RADIUS * 2
             ));
             ++histogram[bin];
-            totalWidth += static_cast<size_t>(result.width);
+            totalLeeway += bin;
         }
 
         const size_t validResults = g_windowResults.size() - noBaseline;
-        const double averageWidth = validResults > 0
-            ? static_cast<double>(totalWidth) / static_cast<double>(validResults)
+        const double averageLeeway = validResults > 0
+            ? static_cast<double>(totalLeeway) / static_cast<double>(validResults)
             : 0.0;
+        const int radius = configuredWindowScanRadius();
+        const int maxLeeway = radius * 2;
 
         std::string report = fmt::format(
-            "Analyzed inputs: {}\nPresses: {}  Releases: {}\nScan range: -{} to +{} frames at 240 TPS\nValidation: survive the next {} input events\n\nFRAME WINDOW COUNTS (press + release)\n",
-            g_windowResults.size(), pressCount, releaseCount,
-            FRAME_WINDOW_SCAN_RADIUS, FRAME_WINDOW_SCAN_RADIUS,
-            FRAME_WINDOW_VALIDATION_EVENTS
+            "Inputs: {} ({} press / {} release)\nOriginal timing failed: {}\n\nTOTAL EARLY + LATE LEEWAY\n",
+            g_windowResults.size(), pressCount, releaseCount, noBaseline
         );
 
-        for (int width = 1; width <= FRAME_WINDOW_SCAN_RADIUS * 2; ++width) {
-            report += fmt::format("{} frame{}: {}\n",
-                width, width == 1 ? "" : "s", histogram[static_cast<size_t>(width)]);
+        // Compact rows keep the entire report visible in the standard popup.
+        for (int first = 0; first <= maxLeeway; first += 4) {
+            std::string row;
+            const int last = std::min(first + 3, maxLeeway);
+            for (int width = first; width <= last; ++width) {
+                row += fmt::format("{}F: {}   ", width, histogram[static_cast<size_t>(width)]);
+            }
+            report += row + "\n";
         }
-        report += fmt::format("{}+ frames: {}\n",
-            FRAME_WINDOW_SCAN_RADIUS * 2 + 1,
-            histogram[FRAME_WINDOW_SCAN_RADIUS * 2 + 1]);
+
         report += fmt::format(
-            "\nInputs without a valid original timing: {}\nAverage measured window: {:.2f} frames\n\nA window is the contiguous set of tested offsets around the original input that survived. The scan starts at the original timing and stops each direction at its first failed attempt. The largest result is capped by the scan range.",
-            noBaseline, averageWidth
+            "\nAverage leeway: {:.2f}F\nScan range: +/-{}F at normal speed.\nEach test checks the next {} input events only; this is a local estimate, not a full-macro guarantee.",
+            averageLeeway, radius, FRAME_WINDOW_VALIDATION_EVENTS
         );
 
         showAlert("Frame Window Counter", report);
@@ -523,15 +503,15 @@ namespace {
             result.baselineValid = containsOffset(g_windowValidOffsets, 0);
 
             if (result.baselineValid) {
-                for (int offset = -1; offset >= -FRAME_WINDOW_SCAN_RADIUS; --offset) {
+                for (int offset = -1; offset >= -configuredWindowScanRadius(); --offset) {
                     if (!containsOffset(g_windowValidOffsets, offset)) break;
                     ++result.earlyFrames;
                 }
-                for (int offset = 1; offset <= FRAME_WINDOW_SCAN_RADIUS; ++offset) {
+                for (int offset = 1; offset <= configuredWindowScanRadius(); ++offset) {
                     if (!containsOffset(g_windowValidOffsets, offset)) break;
                     ++result.lateFrames;
                 }
-                result.width = result.earlyFrames + 1 + result.lateFrames;
+                result.width = result.earlyFrames + result.lateFrames;
             }
             g_windowResults.push_back(result);
 
@@ -540,8 +520,7 @@ namespace {
                 g_analyzingWindows = false;
                 g_windowRestartPending = false;
                 g_playingReplay = false;
-                setFrameWindowTimeScale(false);
-                releaseHeldButtons(layer);
+                        releaseHeldButtons(layer);
                 g_replayStatus = "WINDOW ANALYSIS COMPLETE";
                 showFrameWindowResults();
                 return;
@@ -572,7 +551,7 @@ namespace {
 
         // Alternate earlier/later tests at each distance from the baseline.
         // A failed side is skipped while the other side continues expanding.
-        while (g_windowNextDistance <= FRAME_WINDOW_SCAN_RADIUS) {
+        while (g_windowNextDistance <= configuredWindowScanRadius()) {
             if (g_windowTryNegativeNext) {
                 g_windowTryNegativeNext = false;
                 if (g_windowNegativeActive) {
@@ -661,7 +640,6 @@ namespace {
         g_windowTryNegativeNext = true;
         g_windowRestartPending = false;
         g_analyzingWindows = true;
-        setFrameWindowTimeScale(true);
         beginFrameWindowCandidate(layer);
     }
 
@@ -671,7 +649,6 @@ namespace {
         g_analyzingWindows = false;
         g_windowRestartPending = false;
         g_playingReplay = false;
-        setFrameWindowTimeScale(false);
         releaseHeldButtons(layer);
         g_replayStatus = "WINDOW ANALYSIS CANCELLED";
     }

@@ -27,7 +27,7 @@
         },
         "window-scan-radius": {
             "name": "Window Scan Radius",
-            "description": "Maximum timing adjustment checked in each direction. Smaller values run faster; 2 is a quick first pass, 6 checks a wider range.",
+            "description": "Maximum timing adjustment checked in each direction. The default ±6 checks a wide window; lower it to ±2 for fewer trial runs.",
             "type": "int",
             "default": 6,
             "min": 1,

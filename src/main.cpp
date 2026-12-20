@@ -32,6 +32,7 @@ namespace {
     bool g_injectingReplayInput = false;
     bool g_startingReplay = false;
     size_t g_replayIndex = 0;
+    uint64_t g_playbackStartFrame = 0;
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
     std::string g_replayStatus = "NO REPLAY";
 
@@ -190,6 +191,13 @@ namespace {
         g_startingReplay = true;
         g_activePlayLayer->resetLevel();
         g_startingReplay = false;
+
+        // Some GD 2.2.0.91 states can leave m_currentProgress non-zero after
+        // resetting from the pause layer. Anchor this replay to the progress
+        // value immediately after reset so recorded frame 0 always starts here.
+        g_playbackStartFrame = static_cast<uint64_t>(
+            std::max<int64_t>(0, g_activePlayLayer->m_gameState.m_currentProgress)
+        );
 
         g_replayIndex = 0;
         g_heldButtons = {};
@@ -404,8 +412,13 @@ class $modify(FrameHUDBaseLayer, GJBaseGameLayer) {
 
         auto layer = g_activePlayLayer;
         if (layer && static_cast<GJBaseGameLayer*>(layer) == this && g_playingReplay) {
-            const auto progress = std::max<int64_t>(0, m_gameState.m_currentProgress);
-            processReplayFrame(layer, static_cast<uint64_t>(progress));
+            const auto progress = static_cast<uint64_t>(
+                std::max<int64_t>(0, m_gameState.m_currentProgress)
+            );
+            const auto replayFrame = progress >= g_playbackStartFrame
+                ? progress - g_playbackStartFrame
+                : 0;
+            processReplayFrame(layer, replayFrame);
         }
     }
 

@@ -678,21 +678,22 @@ namespace {
         const int maxWindow = configuredWindowScanRadius() * 2 + 1;
 
         std::string report = fmt::format(
-            "Inputs: {} ({} press / {} release)\nBaseline failed: {}\n\nVALID TIMING FRAMES\n",
+            "Inputs {} ({}P/{}R) | baseline failed {}\nVALID TIMING FRAMES\n",
             g_windowResults.size(), pressCount, releaseCount, noBaseline
         );
 
+        // Four compact bins per row keep the OK button inside the popup.
         for (int first = 0; first <= maxWindow; first += 4) {
             std::string row;
             const int last = std::min(first + 3, maxWindow);
             for (int width = first; width <= last; ++width) {
-                row += fmt::format("{}F: {}   ", width, histogram[static_cast<size_t>(width)]);
+                row += fmt::format("{}F:{}  ", width, histogram[static_cast<size_t>(width)]);
             }
             report += row + "\n";
         }
 
         report += fmt::format(
-            "\nAverage: {:.2f} frames\nCapped at scan limit: {}\nValidated to next same-player input (or macro end).",
+            "Average {:.2f}F | scan-limit hits {}",
             averageWindow, cappedCount
         );
         showAlert("Frame Window Counter", report);

@@ -215,7 +215,7 @@ namespace {
         showAlert(
             "Replay Analysis",
             fmt::format(
-                "Format: {}\nTotal input events: {}\nPress events: {}\nRecording TPS: {:.2f}\nReplay duration: {:.2f}s\nLast input frame: {}\n{}\n\nThe WINDOWS control performs automatic survivability tests by shifting each press and release around its recorded timing. It validates through the next three input events at 240 TPS.",
+                "Format: {}\nTotal input events: {}\nPress events: {}\nRecording TPS: {:.2f}\nReplay duration: {:.2f}s\nLast input frame: {}\n{}\n\nThe WINDOWS control performs adaptive survivability tests: it checks the original timing first, then expands earlier and later until the first failed attempt on each side. It validates through the next three input events at 240 TPS.",
                 g_replay.format,
                 g_replay.inputs.size(),
                 pressFrames.size(),
@@ -389,7 +389,7 @@ namespace {
             FRAME_WINDOW_SCAN_RADIUS * 2 + 1,
             histogram[FRAME_WINDOW_SCAN_RADIUS * 2 + 1]);
         report += fmt::format(
-            "\nInputs without a valid original timing: {}\nAverage measured window: {:.2f} frames\n\nA window is the contiguous set of tested offsets around the original input that survived. The largest result is capped by the scan range.",
+            "\nInputs without a valid original timing: {}\nAverage measured window: {:.2f} frames\n\nA window is the contiguous set of tested offsets around the original input that survived. The scan starts at the original timing and stops each direction at its first failed attempt. The largest result is capped by the scan range.",
             noBaseline, averageWidth
         );
 

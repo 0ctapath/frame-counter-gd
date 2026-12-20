@@ -14,9 +14,9 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 - Supports classic-mode editor StartPos playback by calculating the StartPos time offset, anchoring to the spawn tick, seeking past earlier events, and restoring buttons held at the spawn point.
 - Measures per-input frame windows at 240 TPS using an adaptive scan: it tests the original timing first, then expands earlier and later one frame at a time, stopping in a direction after its first failed attempt. Each attempt replays the imported click pattern and checks survival through the next three input events.
 - Runs the replay at normal game speed to keep the 240 TPS replay clock aligned with the game simulation. The scan radius is configurable from 1 to 6 frames per direction; it defaults to ±2 for a faster first pass.
-- Displays a compact histogram for all tested presses and releases, including average early-plus-late timing leeway and inputs whose original timing did not pass validation.
+- Displays a compact histogram for all tested presses and releases, counting the total number of valid timing positions. `0F` means no tested position survived, `1F` means exactly one position survived, and so on.
 
-**Important:** `STATS` reports press-event spacing; use `WINDOWS` for survivability-based timing-window estimates. Each result tests one event at a time, keeps every other event unchanged, and validates survival through the next three input events only. It reports total early-plus-late leeway: 0F means the exact original timing was the only tested timing that survived. This is a local estimate, not a guarantee that the altered macro survives to the end of the level.
+**Important:** `STATS` reports press-event spacing; use `WINDOWS` for survivability-based timing-window estimates. Each result tests one event at a time, keeps every other event unchanged, and validates survival through the next three input events only. The reported window is the number of tested timing positions that survived: `0F` means none, `1F` means exactly one, and `2F` means two. When the original timing fails, the counter also probes nearby earlier/later positions before reporting zero. This is a local estimate, not a guarantee that the altered macro survives to the end of the level.
 
 ## Supported replay data
 
@@ -96,12 +96,12 @@ Remove-Item -Recurse -Force .\build -ErrorAction SilentlyContinue
 geode build --ninja
 ```
 
-A successful build should produce a `.geode` package in the build output folder. The v0.4.2 normal-speed, configurable-radius build still needs a local Windows build and in-game validation.
+A successful build should produce a `.geode` package in the build output folder. The v0.4.3 build corrects total-window counting but still needs a fresh local Windows build and in-game validation.
 
 ## Current limitations / next milestone
 
 - **Not yet build-verified:** the feature branch needs a Windows build with Geode SDK 6.1.0 and in-game validation before it should replace the working v0.1.3 build.
-- **Window estimates are local and empirical:** the counter changes one input at a time and checks survival through the next three events only. It does not prove that the rest of the full macro still survives. Results use total early-plus-late leeway, where 0F means no tested adjustment passed.
+- **Window estimates are local and empirical:** the counter changes one input at a time and checks survival through the next three events only. It does not prove that the rest of the full macro still survives. A checkpoint-based restore engine with reference-state validation is still needed to make long scans substantially faster without sacrificing accuracy.
 - Replay playback and frame-window input injection still need in-game testing, especially with pause, death, dual mode, and platformer mode. Classic-mode StartPos alignment uses the replay frame rate and the game's time-for-position calculation; platformer StartPos offsets are not implemented.
 - Level name/ID and RNG seed are parsed but are not yet checked/restored against the current level.
 - Bot-specific extension fields are skipped, not interpreted.

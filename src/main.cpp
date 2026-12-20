@@ -83,13 +83,13 @@ namespace {
             {"*.gdr", "*.gdr2", "*.json"}
         });
 
-        file::pick(file::PickMode::OpenFile, std::move(options)).listen([](file::PickResult* result) {
-            if (!result || result->isErr()) {
+        async::spawn(file::pick(file::PickMode::OpenFile, std::move(options)), [](file::PickResult result) {
+            if (result.isErr()) {
                 showAlert("FrameHUD Import", "The file picker could not open the selected file.");
                 return;
             }
 
-            auto selected = result->unwrap();
+            auto selected = std::move(result).unwrap();
             if (!selected) return;
 
             auto bytesResult = file::readBinary(*selected);

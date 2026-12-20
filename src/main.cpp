@@ -33,7 +33,11 @@ namespace {
     bool g_startingReplay = false;
     size_t g_replayIndex = 0;
     // Replay-local frame zero mapped onto the level's absolute time line.
+    // Replay frame timestamp corresponding to the selected spawn point:
+    // zero for StartPos-local recordings, StartPos offset for full-level recordings.
     uint64_t g_replayStartOffset = 0;
+    // Raw GD tick value at the moment the level was reset to the selected spawn.
+    int g_replayStartTickBase = 0;
     // For full-level recordings, ignore inputs that occurred before the selected StartPos.
     uint64_t g_replaySkipBeforeFrame = 0;
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
@@ -238,7 +242,11 @@ namespace {
         layer->resetLevel();
         g_startingReplay = false;
 
-        g_replayStartOffset = replayUsesLocalTimeline ? selectedStartOffset : 0;
+        // GD's tick counter can restart at the StartPos rather than keeping
+        // the full-level tick value. Anchor the replay clock to the actual
+        // counter value after reset, then advance from this spawn-relative base.
+        g_replayStartTickBase = layer->m_tickIndex;
+        g_replayStartOffset = replayUsesLocalTimeline ? 0 : selectedStartOffset;
         g_replaySkipBeforeFrame =
             hasSelectedStartPos && !replayUsesLocalTimeline ? selectedStartOffset : 0;
         g_replayIndex = 0;
@@ -308,12 +316,15 @@ namespace {
         //
         // This function is called BEFORE the original processCommands, so the
         // injected input is present when GD consumes the current command step.
-        const double absoluteReplayFrameNow =
-            static_cast<double>(layer->m_tickIndex) *
-            (g_replay.framerate / 480.0);
-        const double replayFrameNow = std::max(
-            0.0, absoluteReplayFrameNow - static_cast<double>(g_replayStartOffset)
+        const int64_t ticksSinceSpawn = std::max<int64_t>(
+            0,
+            static_cast<int64_t>(layer->m_tickIndex) -
+                static_cast<int64_t>(g_replayStartTickBase)
         );
+        const double elapsedReplayFrames =
+            static_cast<double>(ticksSinceSpawn) * (g_replay.framerate / 480.0);
+        const double replayFrameNow =
+            static_cast<double>(g_replayStartOffset) + elapsedReplayFrames;
 
         while (g_replayIndex < g_replay.inputs.size()) {
             auto const& event = g_replay.inputs[g_replayIndex];

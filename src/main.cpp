@@ -194,12 +194,12 @@ namespace {
         g_replayStatus = "PLAYING";
     }
 
-    void processReplayFrame(PlayLayer* layer) {
+    void processReplayFrame(PlayLayer* layer, uint64_t currentFrame) {
         if (!g_playingReplay || !layer || g_replayIndex >= g_replay.inputs.size()) return;
 
-        // GDR frame numbers start at zero. Convert the source recording TPS to
-        // the currently configured game tick rate, preserving the relative timing.
-        const uint64_t currentFrame = static_cast<uint64_t>(std::max(0, frameAt(layer) - 1));
+        // GD's command-progress counter advances on simulation steps. GDR uses
+        // frame numbers from zero, so convert the source TPS into the counter's
+        // configured tick-rate scale before dispatching due events.
         const double scale = static_cast<double>(configuredTPS()) / g_replay.framerate;
 
         while (g_replayIndex < g_replay.inputs.size()) {
@@ -207,7 +207,7 @@ namespace {
             const auto targetFrame = static_cast<uint64_t>(std::llround(
                 static_cast<double>(event.frame) * scale
             ));
-            if (targetFrame > currentFrame) break;
+            if (targetFrame >= currentFrame) break;
 
             const size_t player = event.player2 ? 1 : 0;
             const int button = std::clamp<int>(event.button, 1, 3);
@@ -349,14 +349,16 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
 };
 
 class $modify(FrameHUDBaseLayer, GJBaseGameLayer) {
-    void update(float dt) {
-        // GJBaseGameLayer::update is the simulation update path in GD 2.2091.
-        // Inject events before the original update consumes queued button commands.
+    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
+        // Dispatch at GD's simulation-command boundary, not the rendered-frame
+        // update, so inputs are queued on the same timeline as recorded macros.
+        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+
         auto layer = g_activePlayLayer;
         if (layer && static_cast<GJBaseGameLayer*>(layer) == this && g_playingReplay) {
-            processReplayFrame(layer);
+            const auto progress = std::max<int64_t>(0, m_gameState.m_currentProgress);
+            processReplayFrame(layer, static_cast<uint64_t>(progress));
         }
-        GJBaseGameLayer::update(dt);
     }
 
     void handleButton(bool down, int button, bool isPlayer1) {

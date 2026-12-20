@@ -25,6 +25,18 @@
             "type": "bool",
             "default": true
         },
+        "window-analysis-speed": {
+            "name": "Window Analysis Speed",
+            "description": "Temporary Geometry Dash speed multiplier used only while WINDOWS is running. Start at 2x; higher values can cause replay divergence on some levels.",
+            "type": "float",
+            "default": 2.0,
+            "min": 1.0,
+            "max": 4.0,
+            "control": {
+                "slider": true,
+                "slider-step": 0.25
+            }
+        },
         "ticks-per-second": {
             "name": "Ticks Per Second",
             "description": "Frame timing rate used by the HUD. 240 is the standard Geometry Dash physics tick rate.",

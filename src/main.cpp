@@ -279,12 +279,10 @@ namespace {
         g_finishPending = false;
         g_playingReplay = true;
         if (hasSelectedStartPos && replayUsesLocalTimeline) {
-            g_replayStatus = fmt::format(
-                "PLAYING (LOCAL STARTPOS +{}F)", g_replayStartOffset
-            );
+            g_replayStatus = "PLAYING (LOCAL STARTPOS CLOCK)";
         } else if (hasSelectedStartPos) {
             g_replayStatus = fmt::format(
-                "PLAYING (LEVEL TIMELINE, SKIP {}F)", g_replaySkipBeforeFrame
+                "PLAYING (LEVEL CLOCK, SKIP {}F)", g_replaySkipBeforeFrame
             );
         } else {
             g_replayStatus = "PLAYING";

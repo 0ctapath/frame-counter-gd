@@ -352,9 +352,21 @@ namespace framehud {
             const size_t playerIndex = player2 ? 1 : 0;
             playerFrames[playerIndex] += delta;
 
+            // In platformer replays button 0 is the "none" value, not jump.
+            if (output.platformer && button == 0) {
+                if (!inputTag.empty()) {
+                    uint64_t inputExtensionSize = 0;
+                    if (!reader.readVar(inputExtensionSize) || !reader.skip(inputExtensionSize)) {
+                        error = "The GDR input extension data is truncated.";
+                        return false;
+                    }
+                }
+                continue;
+            }
+
             ReplayEvent event;
             event.frame = playerFrames[playerIndex];
-            event.button = button == 0 ? 1 : button;
+            event.button = button;
             event.player2 = player2;
             event.down = down != 0;
             output.lastFrame = std::max(output.lastFrame, event.frame);

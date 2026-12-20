@@ -5,7 +5,7 @@
     },
     "id": "example.framehud",
     "name": "FrameHUD",
-    "version": "v0.4.1",
+    "version": "v0.4.2",
     "developer": "FrameHUD Project",
     "description": "Geometry Dash frame HUD, replay playback, and 240 TPS input frame-window analysis.",
     "tags": [
@@ -25,17 +25,13 @@
             "type": "bool",
             "default": true
         },
-        "window-analysis-speed": {
-            "name": "Window Analysis Speed",
-            "description": "Temporary Geometry Dash speed multiplier used only while WINDOWS is running. Start at 2x; higher values can cause replay divergence on some levels.",
-            "type": "float",
-            "default": 2.0,
-            "min": 1.0,
-            "max": 4.0,
-            "control": {
-                "slider": true,
-                "slider-step": 0.25
-            }
+        "window-scan-radius": {
+            "name": "Window Scan Radius",
+            "description": "Maximum timing adjustment checked in each direction. Smaller values run faster; 2 is a quick first pass, 6 checks a wider range.",
+            "type": "int",
+            "default": 2,
+            "min": 1,
+            "max": 6
         },
         "ticks-per-second": {
             "name": "Ticks Per Second",

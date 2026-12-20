@@ -210,7 +210,7 @@ namespace {
         showAlert(
             "Replay Analysis",
             fmt::format(
-                "Format: {}\nTotal input events: {}\nPress events: {}\nRecording TPS: {:.2f}\nReplay duration: {:.2f}s\nLast input frame: {}\n{}\n\nImportant: press spacing is not an early/late frame window. True input windows require controlled replay tests that shift one input at a time and verify survival on the same deterministic level run.",
+                "Format: {}\nTotal input events: {}\nPress events: {}\nRecording TPS: {:.2f}\nReplay duration: {:.2f}s\nLast input frame: {}\n{}\n\nThe WINDOWS control performs automatic survivability tests by shifting each press and release around its recorded timing. It validates through the next three input events at 240 TPS.",
                 g_replay.format,
                 g_replay.inputs.size(),
                 pressFrames.size(),
@@ -610,14 +610,17 @@ namespace {
         }
 
         if (g_analyzingWindows) {
-            if (layer->m_tickIndex < g_windowDeathIgnoreUntilTick) return;
-            if (!layer->m_player1 || layer->m_player1->m_isDead) {
-                finishFrameWindowCandidate(layer, false);
-                return;
-            }
-            if (layer->m_levelEndAnimationStarted) {
-                finishFrameWindowCandidate(layer, true);
-                return;
+            // During reset cleanup, keep scheduling inputs but ignore stale
+            // player/death state until the new attempt has settled.
+            if (layer->m_tickIndex >= g_windowDeathIgnoreUntilTick) {
+                if (!layer->m_player1 || layer->m_player1->m_isDead) {
+                    finishFrameWindowCandidate(layer, false);
+                    return;
+                }
+                if (layer->m_levelEndAnimationStarted) {
+                    finishFrameWindowCandidate(layer, true);
+                    return;
+                }
             }
         } else if (!layer->m_player1 || layer->m_player1->m_isDead || layer->m_levelEndAnimationStarted) {
             stopReplayPlayback();

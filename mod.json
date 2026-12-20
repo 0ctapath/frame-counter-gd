@@ -5,9 +5,9 @@
     },
     "id": "example.framehud",
     "name": "FrameHUD",
-    "version": "v0.3.0",
+    "version": "v0.4.0",
     "developer": "FrameHUD Project",
-    "description": "Geometry Dash frame HUD with GDR/GDR2/JSON replay import and playback controls.",
+    "description": "Geometry Dash frame HUD, replay playback, and 240 TPS input frame-window analysis.",
     "tags": [
         "gameplay",
         "utility"
@@ -21,7 +21,7 @@
         },
         "show-replay-controls": {
             "name": "Show Replay Controls",
-            "description": "Show replay controls in the level pause menu.",
+            "description": "Show import, playback, stats, and frame-window controls in the level pause menu.",
             "type": "bool",
             "default": true
         },

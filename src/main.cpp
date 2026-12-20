@@ -520,7 +520,7 @@ namespace {
                 g_analyzingWindows = false;
                 g_windowRestartPending = false;
                 g_playingReplay = false;
-                        releaseHeldButtons(layer);
+                releaseHeldButtons(layer);
                 g_replayStatus = "WINDOW ANALYSIS COMPLETE";
                 showFrameWindowResults();
                 return;

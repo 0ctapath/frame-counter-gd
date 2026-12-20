@@ -6,7 +6,7 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 
 - Displays the current gameplay frame using `int(levelTime * TPS) + 1`.
 - Counts live press events and displays the gap between the latest two press events.
-- Adds optional in-level `IMPORT`, `PLAY`, and `STATS` controls.
+- Adds optional `IMPORT`, `PLAY`/`STOP`, and `STATS` controls to the level pause menu (not over live gameplay).
 - Imports modern binary GDR/GDR2 replay files and JSON replay files.
 - Replays imported input events, including press/release state and player 1/player 2 events.
 - Converts replay event frames from the recording TPS to the HUD's configured TPS.
@@ -37,14 +37,15 @@ Compact array events may be `[frame, button, down]` or `[frame, button, player2,
 ## In-game use
 
 1. Enter the level you want to play back.
-2. Select **IMPORT** and choose a replay file.
-3. Check that the selected replay belongs to the level currently open.
-4. Select **PLAY**. FrameHUD restarts the current attempt and begins injecting the saved inputs.
-5. Select **STATS** to see event counts and press spacing.
+2. Pause the level to open the pause menu.
+3. Select **IMPORT** and choose a replay file.
+4. Check that the selected replay belongs to the level currently open.
+5. Select **PLAY**. FrameHUD closes the pause menu, restarts the current attempt, and begins injecting the saved inputs.
+6. Pause again and select **STOP** to stop playback, or **STATS** to see event counts and press spacing.
 
 Use playback only with a replay made for the same level and compatible game conditions. FrameHUD does not currently validate the level ID/name against the open level, reproduce random seeds, or correct physics differences. Nondeterministic triggers, physics bypass differences, and version mismatches can make playback diverge.
 
-The replay controls can be hidden with the `show-replay-controls` setting. The live overlay can be hidden separately with `show-hud`.
+The pause-menu replay controls can be hidden with the `show-replay-controls` setting. The live overlay can be hidden separately with `show-hud`.
 
 ## Requirements (Windows)
 

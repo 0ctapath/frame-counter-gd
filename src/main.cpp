@@ -351,7 +351,7 @@ namespace {
     }
 
     void showFrameWindowResults() {
-        std::array<size_t, FRAME_WINDOW_MAX_SCAN_RADIUS * 2 + 1> histogram{};
+        std::array<size_t, FRAME_WINDOW_MAX_SCAN_RADIUS * 2 + 2> histogram{};
         size_t noBaseline = 0;
         size_t totalLeeway = 0;
         size_t pressCount = 0;
@@ -364,7 +364,7 @@ namespace {
             if (!result.baselineValid) ++noBaseline;
 
             const auto bin = static_cast<size_t>(std::clamp(
-                result.width, 0, FRAME_WINDOW_MAX_SCAN_RADIUS * 2
+                result.width, 0, FRAME_WINDOW_MAX_SCAN_RADIUS * 2 + 1
             ));
             ++histogram[bin];
             totalLeeway += bin;
@@ -374,7 +374,7 @@ namespace {
             ? static_cast<double>(totalLeeway) / static_cast<double>(g_windowResults.size())
             : 0.0;
         const int radius = configuredWindowScanRadius();
-        const int maxLeeway = radius * 2;
+        const int maxWindow = radius * 2 + 1;
 
         std::string report = fmt::format(
             "Inputs: {} ({} press / {} release)\nOriginal timing failed: {}\n\nVALID TIMING FRAMES\n",
@@ -382,9 +382,9 @@ namespace {
         );
 
         // Compact rows keep the entire report visible in the standard popup.
-        for (int first = 0; first <= maxLeeway; first += 4) {
+        for (int first = 0; first <= maxWindow; first += 4) {
             std::string row;
-            const int last = std::min(first + 3, maxLeeway);
+            const int last = std::min(first + 3, maxWindow);
             for (int width = first; width <= last; ++width) {
                 row += fmt::format("{}F: {}   ", width, histogram[static_cast<size_t>(width)]);
             }

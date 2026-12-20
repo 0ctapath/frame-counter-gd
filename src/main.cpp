@@ -708,6 +708,11 @@ namespace {
         g_windowFailureReason = reason;
         releaseHeldButtons(layer);
         clearWindowCheckpoints(layer);
+        if (layer) {
+            g_startingReplay = true;
+            layer->resetLevel();
+            g_startingReplay = false;
+        }
         g_replayStatus = "WINDOW ANALYSIS FAILED";
         showAlert("Frame Window Counter", reason);
     }
@@ -1033,6 +1038,8 @@ namespace {
         g_replaySkipBeforeFrame = 0;
         g_playbackInputs = g_windowInputs;
         g_replayIndex = 0;
+        if (layer->m_player1) layer->m_player1->releaseAllButtons();
+        if (layer->m_player2) layer->m_player2->releaseAllButtons();
         g_heldButtons = g_windowInitialHeld;
 
         g_injectingReplayInput = true;
@@ -1176,6 +1183,11 @@ namespace {
         g_windowScanPhase = WindowScanPhase::Idle;
         releaseHeldButtons(layer);
         clearWindowCheckpoints(layer);
+        if (layer) {
+            g_startingReplay = true;
+            layer->resetLevel();
+            g_startingReplay = false;
+        }
         g_replayStatus = "WINDOW ANALYSIS CANCELLED";
     }
     void startFrameWindowAnalysis() {
@@ -1185,6 +1197,13 @@ namespace {
         }
         if (!g_activePlayLayer) {
             showAlert("Frame Window Counter", "Enter a level before starting frame-window analysis.");
+            return;
+        }
+        if (g_activePlayLayer->m_isPracticeMode) {
+            showAlert(
+                "Frame Window Counter",
+                "Switch to normal mode before running the frame-window analysis. The analyzer uses temporary game checkpoints internally."
+            );
             return;
         }
         if (std::abs(g_replay.framerate - 240.0) > 0.01) {

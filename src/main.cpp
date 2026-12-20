@@ -46,7 +46,6 @@ namespace {
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
 
     constexpr int FRAME_WINDOW_MAX_SCAN_RADIUS = 6;
-    constexpr int FRAME_WINDOW_CHECKPOINT_INTERVAL = 30;
     constexpr int FRAME_WINDOW_VALIDATION_TAIL = 2;
 
     int configuredWindowScanRadius() {
@@ -460,7 +459,8 @@ namespace {
 
         checkpoint->retain();
         g_windowCheckpoints.push_back({checkpoint, frame, sample, true});
-        g_windowNextCheckpointFrame = frame + FRAME_WINDOW_CHECKPOINT_INTERVAL;
+        const auto interval = Mod::get()->getSettingValue<int64_t>("window-checkpoint-interval");
+        g_windowNextCheckpointFrame = frame + static_cast<uint64_t>(std::clamp<int64_t>(interval, 10, 120));
     }
 
     std::array<std::array<bool, 4>, 2> windowHeldStateAt(uint64_t frame) {
@@ -979,7 +979,8 @@ namespace {
         g_injectingReplayInput = false;
 
         g_windowReferenceSamples.clear();
-        g_windowNextCheckpointFrame = FRAME_WINDOW_CHECKPOINT_INTERVAL;
+        const auto checkpointInterval = Mod::get()->getSettingValue<int64_t>("window-checkpoint-interval");
+        g_windowNextCheckpointFrame = static_cast<uint64_t>(std::clamp<int64_t>(checkpointInterval, 10, 120));
         g_windowLastProcessedFrame = 0;
         g_windowReferencePass = true;
         g_windowReferenceComplete = false;
@@ -1319,6 +1320,14 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
             }
         }
 
+    }
+
+    void updateVisibility(float dt) {
+        if (g_windowBatchTick &&
+            Mod::get()->getSettingValue<bool>("window-fast-scan")) {
+            return;
+        }
+        PlayLayer::updateVisibility(dt);
     }
 
     void postUpdate(float dt) {

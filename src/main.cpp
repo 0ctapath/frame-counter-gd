@@ -311,12 +311,19 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
         }
     }
 
+    void update(float dt) {
+        // Inject before the original level update so the game consumes an event
+        // on its recorded physics tick rather than one rendered frame later.
+        if (g_activePlayLayer == this && g_playingReplay) {
+            processReplayFrame(this);
+        }
+        PlayLayer::update(dt);
+    }
+
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
 
         if (g_activePlayLayer != this) return;
-
-        if (g_playingReplay) processReplayFrame(this);
 
         auto hud = m_fields->hud;
         if (!hud) return;

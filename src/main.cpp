@@ -438,8 +438,8 @@ namespace {
     void clearWindowCheckpoints(PlayLayer* layer) {
         for (auto& checkpoint : g_windowCheckpoints) {
             if (!checkpoint.object) continue;
-            if (layer && layer->m_currentCheckpoint == checkpoint.object) {
-                layer->m_currentCheckpoint = nullptr;
+            if (layer && layer->m_lastSavedCheckpoint == checkpoint.object) {
+                layer->m_lastSavedCheckpoint = nullptr;
             }
             checkpoint.object->release();
             checkpoint.object = nullptr;
@@ -522,8 +522,8 @@ namespace {
         layer->m_isPracticeMode = false;
         g_startingReplay = false;
         layer->m_checkpointArray->removeObject(checkpoint.object, true);
-        if (layer->m_currentCheckpoint == checkpoint.object) {
-            layer->m_currentCheckpoint = nullptr;
+        if (layer->m_lastSavedCheckpoint == checkpoint.object) {
+            layer->m_lastSavedCheckpoint = nullptr;
         }
         layer->m_levelEndAnimationStarted = false;
 
@@ -841,7 +841,7 @@ namespace {
             for (size_t i = 0; i < g_windowChosenCheckpoint; ++i) {
                 auto& old = g_windowCheckpoints[i];
                 if (!old.object) continue;
-                if (layer->m_currentCheckpoint == old.object) layer->m_currentCheckpoint = nullptr;
+                if (layer->m_lastSavedCheckpoint == old.object) layer->m_lastSavedCheckpoint = nullptr;
                 old.object->release();
                 old.object = nullptr;
             }

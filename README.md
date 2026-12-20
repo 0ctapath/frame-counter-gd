@@ -1,3 +1,4 @@
+THIS IS AN AI PROJECT, THIS IS NOT A MOD THAT SHOULD BE TAKEN SERIOUSLY
 # FrameHUD (Geode / Windows / GD 2.2091)
 
 FrameHUD is an early development prototype for a combined Geometry Dash frame counter and frame-window tool.

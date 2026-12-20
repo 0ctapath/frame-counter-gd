@@ -512,7 +512,12 @@ namespace {
     bool restoreWindowCheckpoint(PlayLayer* layer, size_t checkpointIndex) {
         if (!layer || checkpointIndex >= g_windowCheckpoints.size()) return false;
         auto& checkpoint = g_windowCheckpoints[checkpointIndex];
-        if (!checkpoint.valid || !checkpoint.object || !layer->m_checkpointArray) return false;
+        if (!checkpoint.valid || !checkpoint.object) return false;
+        if (!layer->m_checkpointArray) {
+            checkpoint.valid = false;
+            ++g_windowCheckpointFailures;
+            return false;
+        }
 
         releaseHeldButtons(layer);
         layer->m_checkpointArray->addObject(checkpoint.object);
@@ -809,6 +814,20 @@ namespace {
             return;
         }
 
+        const bool anyValidCheckpoint = std::any_of(
+            g_windowCheckpoints.begin(), g_windowCheckpoints.end(),
+            [](WindowCheckpoint const& checkpoint) {
+                return checkpoint.valid && checkpoint.object;
+            }
+        );
+        if (!anyValidCheckpoint && g_windowTargetCursor > 0) {
+            abortFrameWindowAnalysis(
+                layer,
+                "All saved checkpoints failed reference verification. The analyzer stopped rather than falling back to repeated full replays and producing a very slow scan."
+            );
+            return;
+        }
+
         const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
         const auto& target = g_windowInputs[targetIndex];
         g_windowEarlyMax = windowSameButtonEarlyLimit(targetIndex);
@@ -1027,6 +1046,14 @@ namespace {
     void finishWindowReferencePass(PlayLayer* layer) {
         if (!g_analyzingWindows || !layer ||
             g_windowScanPhase != WindowScanPhase::Reference) return;
+
+        if (g_windowCheckpoints.empty()) {
+            abortFrameWindowAnalysis(
+                layer,
+                "Geometry Dash did not create any reusable checkpoints during the reference replay. The fast scanner stopped instead of replaying the full StartPos for every input."
+            );
+            return;
+        }
 
         g_windowReferencePass = false;
         g_playingReplay = false;

@@ -361,10 +361,7 @@ namespace {
             if (result.down) ++pressCount;
             else ++releaseCount;
 
-            if (!result.baselineValid) {
-                ++noBaseline;
-                continue;
-            }
+            if (!result.baselineValid) ++noBaseline;
 
             const auto bin = static_cast<size_t>(std::clamp(
                 result.width, 0, FRAME_WINDOW_MAX_SCAN_RADIUS * 2
@@ -373,15 +370,14 @@ namespace {
             totalLeeway += bin;
         }
 
-        const size_t validResults = g_windowResults.size() - noBaseline;
-        const double averageLeeway = validResults > 0
-            ? static_cast<double>(totalLeeway) / static_cast<double>(validResults)
+        const double averageLeeway = !g_windowResults.empty()
+            ? static_cast<double>(totalLeeway) / static_cast<double>(g_windowResults.size())
             : 0.0;
         const int radius = configuredWindowScanRadius();
         const int maxLeeway = radius * 2;
 
         std::string report = fmt::format(
-            "Inputs: {} ({} press / {} release)\nOriginal timing failed: {}\n\nTOTAL EARLY + LATE LEEWAY\n",
+            "Inputs: {} ({} press / {} release)\nOriginal timing failed: {}\n\nVALID TIMING FRAMES\n",
             g_windowResults.size(), pressCount, releaseCount, noBaseline
         );
 
@@ -396,7 +392,7 @@ namespace {
         }
 
         report += fmt::format(
-            "\nAverage leeway: {:.2f}F\nScan range: +/-{}F at normal speed.\nEach test checks the next {} input events only; this is a local estimate, not a full-macro guarantee.",
+            "\nAverage valid frames: {:.2f}\nScan range: +/-{}F at normal speed.\nEach test checks the next {} input events only; this is a local estimate, not a full-macro guarantee.",
             averageLeeway, radius, FRAME_WINDOW_VALIDATION_EVENTS
         );
 
@@ -502,17 +498,16 @@ namespace {
             result.down = target.down;
             result.baselineValid = containsOffset(g_windowValidOffsets, 0);
 
-            if (result.baselineValid) {
-                for (int offset = -1; offset >= -configuredWindowScanRadius(); --offset) {
-                    if (!containsOffset(g_windowValidOffsets, offset)) break;
-                    ++result.earlyFrames;
-                }
-                for (int offset = 1; offset <= configuredWindowScanRadius(); ++offset) {
-                    if (!containsOffset(g_windowValidOffsets, offset)) break;
-                    ++result.lateFrames;
-                }
-                result.width = result.earlyFrames + result.lateFrames;
+            for (int offset = -1; offset >= -configuredWindowScanRadius(); --offset) {
+                if (!containsOffset(g_windowValidOffsets, offset)) break;
+                ++result.earlyFrames;
             }
+            for (int offset = 1; offset <= configuredWindowScanRadius(); ++offset) {
+                if (!containsOffset(g_windowValidOffsets, offset)) break;
+                ++result.lateFrames;
+            }
+            result.width = result.earlyFrames + result.lateFrames +
+                (result.baselineValid ? 1 : 0);
             g_windowResults.push_back(result);
 
             ++g_windowTargetCursor;
@@ -535,13 +530,6 @@ namespace {
             g_windowTryNegativeNext = true;
             beginFrameWindowCandidate(layer);
         };
-
-        // If the original timing is already invalid, this event has no
-        // survivable window around its recorded timing, so do not scan it.
-        if (g_windowCandidateOffset == 0 && !g_windowLastCandidateSuccess) {
-            completeTarget();
-            return;
-        }
 
         if (g_windowCandidateOffset < 0 && !g_windowLastCandidateSuccess) {
             g_windowNegativeActive = false;

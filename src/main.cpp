@@ -135,6 +135,9 @@ namespace {
     void advanceFrameWindowAnalysis(PlayLayer* layer);
     void startFrameWindowAnalysis();
     void cancelFrameWindowAnalysis();
+    void clearWindowCheckpoints(PlayLayer* layer);
+    void afterWindowTick(PlayLayer* layer);
+    void abortFrameWindowAnalysis(PlayLayer* layer, std::string const& reason);
 
     int configuredTPS() {
         auto value = Mod::get()->getSettingValue<int64_t>("ticks-per-second");
@@ -173,6 +176,7 @@ namespace {
     }
 
     void stopReplayPlayback(bool showMessage = false) {
+        clearWindowCheckpoints(g_activePlayLayer);
         releaseHeldButtons(g_activePlayLayer);
         g_playingReplay = false;
         g_finishPending = false;
@@ -386,11 +390,249 @@ namespace {
         }
     }
 
+    WindowSample captureWindowSample(PlayLayer* layer) {
+        WindowSample sample;
+        if (!layer || !layer->m_player1 || layer->m_player1->m_isDead) return sample;
+
+        auto p1 = layer->m_player1;
+        sample.x1 = p1->m_position.x;
+        sample.y1 = p1->m_position.y;
+        sample.yVelocity1 = p1->m_yVelocity;
+        sample.dual = layer->m_gameState.m_isDualMode;
+
+        if (sample.dual && layer->m_player2) {
+            sample.x2 = layer->m_player2->m_position.x;
+            sample.y2 = layer->m_player2->m_position.y;
+            sample.yVelocity2 = layer->m_player2->m_yVelocity;
+        }
+        sample.valid = true;
+        return sample;
+    }
+
+    bool windowSamplesMatch(WindowSample const& a, WindowSample const& b) {
+        if (!a.valid || !b.valid || a.dual != b.dual) return false;
+        constexpr float positionTolerance = 0.02f;
+        constexpr double velocityTolerance = 0.05;
+        if (std::fabs(a.x1 - b.x1) > positionTolerance ||
+            std::fabs(a.y1 - b.y1) > positionTolerance ||
+            std::fabs(a.yVelocity1 - b.yVelocity1) > velocityTolerance) return false;
+        if (a.dual &&
+            (std::fabs(a.x2 - b.x2) > positionTolerance ||
+             std::fabs(a.y2 - b.y2) > positionTolerance ||
+             std::fabs(a.yVelocity2 - b.yVelocity2) > velocityTolerance)) return false;
+        return true;
+    }
+
+    double windowReplayFrameNow(PlayLayer* layer) {
+        if (!layer) return 0.0;
+        const int64_t ticksSinceBase = std::max<int64_t>(
+            0,
+            static_cast<int64_t>(layer->m_tickIndex) -
+                static_cast<int64_t>(g_replayStartTickBase)
+        );
+        return static_cast<double>(g_replayStartOffset) +
+            static_cast<double>(ticksSinceBase) * (g_replay.framerate / 480.0);
+    }
+
+    void clearWindowCheckpoints(PlayLayer* layer) {
+        for (auto& checkpoint : g_windowCheckpoints) {
+            if (!checkpoint.object) continue;
+            if (layer && layer->m_currentCheckpoint == checkpoint.object) {
+                layer->m_currentCheckpoint = nullptr;
+            }
+            checkpoint.object->release();
+            checkpoint.object = nullptr;
+        }
+        g_windowCheckpoints.clear();
+    }
+
+    void saveWindowCheckpoint(PlayLayer* layer, uint64_t frame) {
+        if (!layer) return;
+        auto sample = captureWindowSample(layer);
+        if (!sample.valid) return;
+
+        auto checkpoint = layer->createCheckpoint();
+        if (!checkpoint) {
+            ++g_windowCheckpointFailures;
+            return;
+        }
+
+        checkpoint->retain();
+        g_windowCheckpoints.push_back({checkpoint, frame, sample, true});
+        g_windowNextCheckpointFrame = frame + FRAME_WINDOW_CHECKPOINT_INTERVAL;
+    }
+
+    std::array<std::array<bool, 4>, 2> windowHeldStateAt(uint64_t frame) {
+        auto held = g_windowInitialHeld;
+        const bool twoPlayer = g_activePlayLayer &&
+            g_activePlayLayer->m_levelSettings &&
+            g_activePlayLayer->m_levelSettings->m_twoPlayerMode;
+
+        for (auto const& event : g_windowInputs) {
+            if (event.frame > frame) break;
+            const size_t player = event.player2 && twoPlayer ? 1 : 0;
+            const int button = std::clamp<int>(event.button, 1, 3);
+            held[player][button] = event.down;
+        }
+        return held;
+    }
+
+    size_t windowInputCursorAfter(uint64_t frame) {
+        const auto it = std::upper_bound(
+            g_playbackInputs.begin(), g_playbackInputs.end(), frame,
+            [](uint64_t value, framehud::ReplayEvent const& event) {
+                return value < event.frame;
+            }
+        );
+        return static_cast<size_t>(it - g_playbackInputs.begin());
+    }
+
+    void applyWindowHeldState(PlayLayer* layer, uint64_t frame) {
+        if (!layer) return;
+
+        releaseHeldButtons(layer);
+        g_heldButtons = windowHeldStateAt(frame);
+        g_injectingReplayInput = true;
+        for (size_t player = 0; player < g_heldButtons.size(); ++player) {
+            for (int button = 1; button <= 3; ++button) {
+                if (g_heldButtons[player][button]) {
+                    layer->handleButton(true, button, player == 0);
+                }
+            }
+        }
+        g_injectingReplayInput = false;
+    }
+
+    bool restoreWindowCheckpoint(PlayLayer* layer, size_t checkpointIndex) {
+        if (!layer || checkpointIndex >= g_windowCheckpoints.size()) return false;
+        auto& checkpoint = g_windowCheckpoints[checkpointIndex];
+        if (!checkpoint.valid || !checkpoint.object || !layer->m_checkpointArray) return false;
+
+        releaseHeldButtons(layer);
+        layer->m_checkpointArray->addObject(checkpoint.object);
+        g_startingReplay = true;
+        layer->m_isPracticeMode = true;
+        layer->resetLevel();
+        layer->m_isPracticeMode = false;
+        g_startingReplay = false;
+        layer->m_checkpointArray->removeObject(checkpoint.object, true);
+        if (layer->m_currentCheckpoint == checkpoint.object) {
+            layer->m_currentCheckpoint = nullptr;
+        }
+        layer->m_levelEndAnimationStarted = false;
+
+        auto restoredSample = captureWindowSample(layer);
+        if (!windowSamplesMatch(checkpoint.sample, restoredSample)) {
+            checkpoint.valid = false;
+            ++g_windowCheckpointFailures;
+            return false;
+        }
+        return true;
+    }
+
+    void resetWindowReplayToSpawn(PlayLayer* layer) {
+        if (!layer) return;
+        releaseHeldButtons(layer);
+        g_startingReplay = true;
+        layer->resetLevel();
+        g_startingReplay = false;
+
+        g_replayStartTickBase = layer->m_tickIndex;
+        g_replayStartOffset = 0;
+        g_replaySkipBeforeFrame = 0;
+        g_replayIndex = 0;
+        g_heldButtons = g_windowInitialHeld;
+
+        g_injectingReplayInput = true;
+        for (size_t player = 0; player < g_heldButtons.size(); ++player) {
+            for (int button = 1; button <= 3; ++button) {
+                if (g_heldButtons[player][button]) {
+                    layer->handleButton(true, button, player == 0);
+                }
+            }
+        }
+        g_injectingReplayInput = false;
+        g_windowCandidateStartTick = layer->m_tickIndex;
+        g_windowCandidateStartFrame = 0;
+    }
+
+    void setWindowPlaybackFromCheckpoint(PlayLayer* layer, WindowCheckpoint const& checkpoint) {
+        g_replayStartTickBase = layer->m_tickIndex;
+        g_replayStartOffset = checkpoint.frame;
+        g_replaySkipBeforeFrame = 0;
+        g_replayIndex = windowInputCursorAfter(checkpoint.frame);
+        applyWindowHeldState(layer, checkpoint.frame);
+        g_windowCandidateStartTick = layer->m_tickIndex;
+        g_windowCandidateStartFrame = checkpoint.frame;
+    }
+
+    int windowSameButtonEarlyLimit(size_t targetIndex) {
+        auto const& target = g_windowInputs[targetIndex];
+        int limit = std::min<int>(
+            configuredWindowScanRadius(),
+            static_cast<int>(std::min<uint64_t>(target.frame, INT_MAX))
+        );
+
+        for (size_t i = targetIndex; i-- > 0;) {
+            auto const& previous = g_windowInputs[i];
+            if (previous.button == target.button && previous.player2 == target.player2) {
+                const int64_t available = static_cast<int64_t>(target.frame) -
+                    static_cast<int64_t>(previous.frame) - 1;
+                limit = std::min(limit, static_cast<int>(std::max<int64_t>(0, available)));
+                break;
+            }
+        }
+        return limit;
+    }
+
+    int windowSameButtonLateLimit(size_t targetIndex) {
+        auto const& target = g_windowInputs[targetIndex];
+        int limit = configuredWindowScanRadius();
+
+        for (size_t i = targetIndex + 1; i < g_windowInputs.size(); ++i) {
+            auto const& next = g_windowInputs[i];
+            if (next.button == target.button && next.player2 == target.player2) {
+                const int64_t available = static_cast<int64_t>(next.frame) -
+                    static_cast<int64_t>(target.frame) - 1;
+                limit = std::min(limit, static_cast<int>(std::max<int64_t>(0, available)));
+                break;
+            }
+        }
+
+        const int64_t remaining = static_cast<int64_t>(g_windowReferenceEndFrame) -
+            static_cast<int64_t>(target.frame) - 1;
+        limit = std::min(limit, static_cast<int>(std::max<int64_t>(0, remaining)));
+        return limit;
+    }
+
+    uint64_t windowCandidateEndFrame(size_t targetIndex, uint64_t shiftedFrame) {
+        auto const& target = g_windowInputs[targetIndex];
+        const bool twoPlayer = g_activePlayLayer &&
+            g_activePlayLayer->m_levelSettings &&
+            g_activePlayLayer->m_levelSettings->m_twoPlayerMode;
+        const bool targetPlayer2 = target.player2 && twoPlayer;
+
+        for (size_t i = targetIndex + 1; i < g_windowInputs.size(); ++i) {
+            const auto& next = g_windowInputs[i];
+            const bool nextPlayer2 = next.player2 && twoPlayer;
+            if (nextPlayer2 == targetPlayer2 && next.frame > target.frame) {
+                return std::max<uint64_t>(
+                    shiftedFrame + 1,
+                    next.frame + FRAME_WINDOW_VALIDATION_TAIL
+                );
+            }
+        }
+
+        return std::max<uint64_t>(
+            shiftedFrame + 1,
+            g_windowReferenceEndFrame
+        );
+    }
+
     void finishFrameWindowCandidate(PlayLayer* layer, bool success) {
         if (!g_analyzingWindows || g_windowRestartPending) return;
 
-        g_windowLastCandidateSuccess = success;
-        if (success) g_windowValidOffsets.push_back(g_windowCandidateOffset);
+        g_windowCandidateSuccess = success;
         g_playingReplay = false;
         releaseHeldButtons(layer);
         g_windowRestartPending = true;
@@ -404,35 +646,34 @@ namespace {
     void showFrameWindowResults() {
         std::array<size_t, FRAME_WINDOW_MAX_SCAN_RADIUS * 2 + 2> histogram{};
         size_t noBaseline = 0;
-        size_t totalLeeway = 0;
         size_t pressCount = 0;
         size_t releaseCount = 0;
+        size_t cappedCount = 0;
+        size_t totalWindow = 0;
 
         for (auto const& result : g_windowResults) {
             if (result.down) ++pressCount;
             else ++releaseCount;
-
             if (!result.baselineValid) ++noBaseline;
+            if (result.cappedEarly || result.cappedLate) ++cappedCount;
 
             const auto bin = static_cast<size_t>(std::clamp(
                 result.width, 0, FRAME_WINDOW_MAX_SCAN_RADIUS * 2 + 1
             ));
             ++histogram[bin];
-            totalLeeway += bin;
+            totalWindow += bin;
         }
 
-        const double averageLeeway = !g_windowResults.empty()
-            ? static_cast<double>(totalLeeway) / static_cast<double>(g_windowResults.size())
+        const double averageWindow = !g_windowResults.empty()
+            ? static_cast<double>(totalWindow) / static_cast<double>(g_windowResults.size())
             : 0.0;
-        const int radius = configuredWindowScanRadius();
-        const int maxWindow = radius * 2 + 1;
+        const int maxWindow = configuredWindowScanRadius() * 2 + 1;
 
         std::string report = fmt::format(
-            "Inputs: {} ({} press / {} release)\nOriginal timing failed: {}\n\nVALID TIMING FRAMES\n",
+            "Inputs: {} ({} press / {} release)\nBaseline failed: {}\n\nVALID TIMING FRAMES\n",
             g_windowResults.size(), pressCount, releaseCount, noBaseline
         );
 
-        // Compact rows keep the entire report visible in the standard popup.
         for (int first = 0; first <= maxWindow; first += 4) {
             std::string row;
             const int last = std::min(first + 3, maxWindow);
@@ -443,11 +684,42 @@ namespace {
         }
 
         report += fmt::format(
-            "\nAverage valid frames: {:.2f}\nScan range: +/-{}F at normal speed.\nEach test checks the next {} input events only; this is a local estimate, not a full-macro guarantee.",
-            averageLeeway, radius, FRAME_WINDOW_VALIDATION_EVENTS
+            "\nAverage: {:.2f} frames\nCapped at scan limit: {}\nValidated to next same-player input (or macro end).",
+            averageWindow, cappedCount
         );
-
         showAlert("Frame Window Counter", report);
+    }
+
+    void abortFrameWindowAnalysis(PlayLayer* layer, std::string const& reason) {
+        g_analyzingWindows = false;
+        g_windowReferencePass = false;
+        g_windowRestartPending = false;
+        g_windowScanPhase = WindowScanPhase::Failed;
+        g_playingReplay = false;
+        g_windowFailureReason = reason;
+        releaseHeldButtons(layer);
+        clearWindowCheckpoints(layer);
+        g_replayStatus = "WINDOW ANALYSIS FAILED";
+        showAlert("Frame Window Counter", reason);
+    }
+
+    void completeFrameWindowAnalysis(PlayLayer* layer) {
+        g_analyzingWindows = false;
+        g_windowReferencePass = false;
+        g_windowRestartPending = false;
+        g_windowScanPhase = WindowScanPhase::Done;
+        g_playingReplay = false;
+        releaseHeldButtons(layer);
+        clearWindowCheckpoints(layer);
+
+        if (layer) {
+            g_startingReplay = true;
+            layer->resetLevel();
+            g_startingReplay = false;
+        }
+
+        g_replayStatus = "WINDOW ANALYSIS COMPLETE";
+        showFrameWindowResults();
     }
 
     void beginFrameWindowCandidate(PlayLayer* layer) {
@@ -455,61 +727,246 @@ namespace {
             g_windowTargetCursor >= g_windowTargets.size()) return;
 
         const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
-        auto const& originalTarget = g_replay.inputs[targetIndex];
-        const int64_t shiftedFrame =
-            static_cast<int64_t>(originalTarget.frame) + g_windowCandidateOffset;
-
-        // A candidate before the recording or selected spawn cannot be tested.
-        if (shiftedFrame < 0 ||
-            static_cast<uint64_t>(shiftedFrame) < g_replaySkipBeforeFrame) {
-            finishFrameWindowCandidate(layer, false);
+        if (targetIndex >= g_windowInputs.size()) {
+            abortFrameWindowAnalysis(layer, "The replay input index became invalid.");
             return;
         }
 
-        g_playbackInputs = g_replay.inputs;
-        g_playbackInputs[targetIndex].frame = static_cast<uint64_t>(shiftedFrame);
+        auto const& originalTarget = g_windowInputs[targetIndex];
+        const int64_t shiftedFrameSigned =
+            static_cast<int64_t>(originalTarget.frame) + g_windowCandidateOffset;
+        if (shiftedFrameSigned < 0) {
+            finishFrameWindowCandidate(layer, false);
+            return;
+        }
+        const uint64_t shiftedFrame = static_cast<uint64_t>(shiftedFrameSigned);
+        g_windowShiftedFrame = shiftedFrame;
+        g_windowCandidateEndFrame = windowCandidateEndFrame(targetIndex, shiftedFrame);
+
+        g_playbackInputs = g_windowInputs;
+        g_playbackInputs[targetIndex].frame = shiftedFrame;
         std::stable_sort(
             g_playbackInputs.begin(), g_playbackInputs.end(),
             [](auto const& a, auto const& b) { return a.frame < b.frame; }
         );
 
-        // Validate through the next three input events. For the last events,
-        // validate through the recorded end of the macro instead.
-        const size_t validationIndex = targetIndex + FRAME_WINDOW_VALIDATION_EVENTS;
-        uint64_t validationFrame = 0;
-        if (validationIndex < g_replay.inputs.size()) {
-            validationFrame = g_replay.inputs[validationIndex].frame;
-        } else {
-            validationFrame = std::max(g_replay.durationFrames, g_replay.lastFrame);
+        bool restoredCheckpoint = false;
+        if (g_windowHasChosenCheckpoint &&
+            g_windowChosenCheckpoint < g_windowCheckpoints.size()) {
+            auto const& checkpoint = g_windowCheckpoints[g_windowChosenCheckpoint];
+            if (checkpoint.valid &&
+                checkpoint.frame <= shiftedFrame) {
+                restoredCheckpoint = restoreWindowCheckpoint(layer, g_windowChosenCheckpoint);
+                if (restoredCheckpoint) {
+                    setWindowPlaybackFromCheckpoint(layer, checkpoint);
+                }
+            }
         }
-        validationFrame = std::max(
-            validationFrame, static_cast<uint64_t>(shiftedFrame)
-        );
-        g_windowCandidateEndFrame = validationFrame + FRAME_WINDOW_VALIDATION_TAIL;
 
+        if (!restoredCheckpoint) {
+            resetWindowReplayToSpawn(layer);
+            g_windowCandidateFallbackUsed = g_windowHasChosenCheckpoint;
+        } else {
+            g_windowCandidateFallbackUsed = false;
+        }
+
+        g_windowCandidateFromCheckpoint = restoredCheckpoint;
+        g_windowCandidateReachedShift = false;
+        g_windowCandidateSuccess = false;
+        g_finishPending = false;
+        g_playingReplay = true;
+        g_windowScanPhase = WindowScanPhase::Candidate;
+
+        g_replayStatus = fmt::format(
+            "WINDOWS {}/{}  SHIFT {:+}F{}",
+            g_windowTargetCursor + 1, g_windowTargets.size(),
+            g_windowCandidateOffset,
+            restoredCheckpoint ? " CP" : " START"
+        );
+    }
+
+    void startWindowTarget(PlayLayer* layer) {
+        if (!g_analyzingWindows || !layer) return;
+        if (g_windowTargetCursor >= g_windowTargets.size()) {
+            completeFrameWindowAnalysis(layer);
+            return;
+        }
+
+        const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
+        const auto& target = g_windowInputs[targetIndex];
+        g_windowEarlyMax = windowSameButtonEarlyLimit(targetIndex);
+        g_windowLateMax = windowSameButtonLateLimit(targetIndex);
+        g_windowSearchSide = 0;
+        g_windowSearchMax = 0;
+        g_windowLastGood = 0;
+        g_windowFirstBad = -1;
+        g_windowProbe = 0;
+        g_windowCandidateOffset = 0;
+
+        const uint64_t earliestTestFrame = target.frame > static_cast<uint64_t>(g_windowEarlyMax + 2)
+            ? target.frame - static_cast<uint64_t>(g_windowEarlyMax + 2)
+            : 0;
+        g_windowHasChosenCheckpoint = false;
+        g_windowChosenCheckpoint = 0;
+        for (size_t i = 0; i < g_windowCheckpoints.size(); ++i) {
+            auto const& checkpoint = g_windowCheckpoints[i];
+            if (checkpoint.valid && checkpoint.frame <= earliestTestFrame) {
+                g_windowHasChosenCheckpoint = true;
+                g_windowChosenCheckpoint = i;
+            }
+        }
+
+        beginFrameWindowCandidate(layer);
+    }
+
+    void finishWindowSide(PlayLayer* layer) {
+        if (g_windowSearchSide < 0) {
+            auto& result = g_windowResults.back();
+            result.earlyFrames = g_windowLastGood;
+            result.cappedEarly = g_windowLastGood >= g_windowEarlyMax &&
+                g_windowEarlyMax > 0;
+
+            if (g_windowLateMax <= 0) {
+                result.lateFrames = 0;
+                result.cappedLate = false;
+                result.width = result.earlyFrames + result.lateFrames + 1;
+                ++g_windowTargetCursor;
+                startWindowTarget(layer);
+                return;
+            }
+
+            g_windowSearchSide = 1;
+            g_windowSearchMax = g_windowLateMax;
+            g_windowLastGood = 0;
+            g_windowFirstBad = -1;
+            g_windowProbe = 1;
+            g_windowCandidateOffset = g_windowProbe;
+            beginFrameWindowCandidate(layer);
+            return;
+        }
+
+        auto& result = g_windowResults.back();
+        result.lateFrames = g_windowLastGood;
+        result.cappedLate = g_windowLastGood >= g_windowLateMax &&
+            g_windowLateMax > 0;
+        result.width = result.earlyFrames + result.lateFrames + 1;
+
+        ++g_windowTargetCursor;
+        startWindowTarget(layer);
+    }
+
+    void startWindowSide(PlayLayer* layer, int side) {
+        g_windowSearchSide = side;
+        g_windowSearchMax = side < 0 ? g_windowEarlyMax : g_windowLateMax;
+        g_windowLastGood = 0;
+        g_windowFirstBad = -1;
+        g_windowProbe = 1;
+        if (g_windowSearchMax <= 0) {
+            finishWindowSide(layer);
+            return;
+        }
+        g_windowCandidateOffset = side * g_windowProbe;
+        beginFrameWindowCandidate(layer);
+    }
+
+    void advanceFrameWindowAnalysis(PlayLayer* layer) {
+        if (!g_analyzingWindows || !layer || !g_windowRestartPending) return;
+        g_windowRestartPending = false;
+
+        const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
+        const bool success = g_windowCandidateSuccess;
+
+        // The unshifted timing is the reference timing. If a checkpoint trial
+        // does not reproduce it, retry that event from the selected spawn.
+        if (g_windowSearchSide == 0) {
+            if (!success && g_windowCandidateFromCheckpoint) {
+                g_windowCandidateFromCheckpoint = false;
+                resetWindowReplayToSpawn(layer);
+                g_windowCandidateFallbackUsed = true;
+                g_windowCandidateReachedShift = false;
+                g_playingReplay = true;
+                g_windowScanPhase = WindowScanPhase::Candidate;
+                g_replayStatus = fmt::format(
+                    "WINDOWS {}/{}  VERIFY FROM START",
+                    g_windowTargetCursor + 1, g_windowTargets.size()
+                );
+                return;
+            }
+
+            FrameWindowResult result;
+            result.eventIndex = targetIndex;
+            result.recordedFrame = g_windowInputs[targetIndex].frame;
+            result.down = g_windowInputs[targetIndex].down;
+            result.baselineValid = success;
+
+            g_windowResults.push_back(result);
+            if (!success) {
+                g_windowResults.back().width = 0;
+                ++g_windowTargetCursor;
+                startWindowTarget(layer);
+                return;
+            }
+
+            if (g_windowEarlyMax > 0) startWindowSide(layer, -1);
+            else finishWindowSide(layer);
+            return;
+        }
+
+        if (success) {
+            g_windowLastGood = g_windowProbe;
+            if (g_windowLastGood >= g_windowSearchMax) {
+                finishWindowSide(layer);
+                return;
+            }
+            g_windowProbe = std::min(
+                g_windowSearchMax,
+                std::max(g_windowLastGood + 1, g_windowLastGood * 2)
+            );
+        } else {
+            g_windowFirstBad = g_windowProbe;
+            if (g_windowFirstBad - g_windowLastGood <= 1) {
+                finishWindowSide(layer);
+                return;
+            }
+            g_windowProbe = g_windowLastGood +
+                (g_windowFirstBad - g_windowLastGood) / 2;
+        }
+
+        g_windowCandidateOffset = g_windowSearchSide * g_windowProbe;
+        beginFrameWindowCandidate(layer);
+    }
+
+    void finishWindowReferencePass(PlayLayer* layer) {
+        if (!g_analyzingWindows || !layer ||
+            g_windowScanPhase != WindowScanPhase::Reference) return;
+
+        g_windowReferencePass = false;
+        g_playingReplay = false;
         releaseHeldButtons(layer);
+        g_windowScanPhase = WindowScanPhase::Candidate;
+        g_windowTargetCursor = 0;
+        g_windowResults.clear();
+        g_windowRestartPending = false;
+
+        g_replayStatus = fmt::format(
+            "WINDOW REFERENCE READY  {} CHECKPOINTS",
+            g_windowCheckpoints.size()
+        );
+        startWindowTarget(layer);
+    }
+
+    void beginFrameWindowReferencePass(PlayLayer* layer) {
+        if (!layer) return;
         g_startingReplay = true;
         layer->resetLevel();
         g_startingReplay = false;
 
-        // Anchor this test run to the tick counter at the selected spawn.
         g_replayStartTickBase = layer->m_tickIndex;
+        g_replayStartOffset = 0;
+        g_replaySkipBeforeFrame = 0;
+        g_playbackInputs = g_windowInputs;
         g_replayIndex = 0;
-        g_heldButtons = {};
-        g_windowDeathIgnoreUntilTick = layer->m_tickIndex + RESET_SETTLE_TICKS;
-
-        // Restore button state carried into the StartPos by earlier events.
-        const bool twoPlayerLevel =
-            layer->m_levelSettings && layer->m_levelSettings->m_twoPlayerMode;
-        while (g_replayIndex < g_playbackInputs.size() &&
-               g_playbackInputs[g_replayIndex].frame < g_replaySkipBeforeFrame) {
-            auto const& event = g_playbackInputs[g_replayIndex];
-            const bool isPlayer2 = event.player2 && twoPlayerLevel;
-            const size_t player = isPlayer2 ? 1 : 0;
-            const int button = std::clamp<int>(event.button, 1, 3);
-            g_heldButtons[player][button] = event.down;
-            ++g_replayIndex;
-        }
+        g_heldButtons = g_windowInitialHeld;
 
         g_injectingReplayInput = true;
         for (size_t player = 0; player < g_heldButtons.size(); ++player) {
@@ -521,177 +978,128 @@ namespace {
         }
         g_injectingReplayInput = false;
 
+        g_windowReferenceSamples.clear();
+        g_windowReferenceSamples.resize(
+            static_cast<size_t>(std::min<uint64_t>(g_windowReferenceEndFrame + 2, 10'000'000))
+        );
+        g_windowNextCheckpointFrame = FRAME_WINDOW_CHECKPOINT_INTERVAL;
+        g_windowLastProcessedFrame = 0;
+        g_windowReferencePass = true;
+        g_windowReferenceComplete = false;
+        g_windowScanPhase = WindowScanPhase::Reference;
+        g_windowCandidateOffset = 0;
+        g_windowCandidateEndFrame = g_windowReferenceEndFrame;
         g_finishPending = false;
         g_playingReplay = true;
-        g_replayStatus = fmt::format(
-            "WINDOWS {}/{}  SHIFT {:+}F",
-            g_windowTargetCursor + 1, g_windowTargets.size(), g_windowCandidateOffset
-        );
+        g_replayStatus = "WINDOW REFERENCE PASS";
     }
 
-    void advanceFrameWindowAnalysis(PlayLayer* layer) {
-        if (!g_analyzingWindows || !layer) return;
+    void afterWindowTick(PlayLayer* layer) {
+        if (!g_analyzingWindows || !layer || !g_playingReplay) return;
 
-        // Only measure the continuous window around the original timing.
-        // Test the original event first, then expand one frame at a time in
-        // both directions. Once one side fails, farther offsets on that side
-        // cannot widen the contiguous window and are skipped.
-        auto completeTarget = [&]() {
-            const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
-            auto const& target = g_replay.inputs[targetIndex];
-            const auto containsOffset = [](std::vector<int> const& values, int offset) {
-                return std::find(values.begin(), values.end(), offset) != values.end();
-            };
+        const double frameNow = windowReplayFrameNow(layer);
+        g_windowCurrentFrameFloat = frameNow;
+        const auto roundedFrame = static_cast<uint64_t>(std::max(0.0, std::llround(frameNow)));
+        const bool onWholeFrame = std::fabs(frameNow - static_cast<double>(roundedFrame)) < 0.001;
 
-            FrameWindowResult result;
-            result.eventIndex = targetIndex;
-            result.recordedFrame = target.frame;
-            result.down = target.down;
-            result.baselineValid = containsOffset(g_windowValidOffsets, 0);
-
-            for (int offset = -1; offset >= -configuredWindowScanRadius(); --offset) {
-                if (!containsOffset(g_windowValidOffsets, offset)) break;
-                ++result.earlyFrames;
-            }
-            for (int offset = 1; offset <= configuredWindowScanRadius(); ++offset) {
-                if (!containsOffset(g_windowValidOffsets, offset)) break;
-                ++result.lateFrames;
-            }
-            result.width = result.earlyFrames + result.lateFrames +
-                (result.baselineValid ? 1 : 0);
-            g_windowResults.push_back(result);
-
-            ++g_windowTargetCursor;
-            if (g_windowTargetCursor >= g_windowTargets.size()) {
-                g_analyzingWindows = false;
-                g_windowRestartPending = false;
-                g_playingReplay = false;
-                releaseHeldButtons(layer);
-                g_replayStatus = "WINDOW ANALYSIS COMPLETE";
-                showFrameWindowResults();
+        if (g_windowScanPhase == WindowScanPhase::Reference) {
+            if (!layer->m_player1 || layer->m_player1->m_isDead) {
+                abortFrameWindowAnalysis(
+                    layer,
+                    "The original replay died during the reference pass. The level or macro is not reproducing consistently, so no frame windows were measured."
+                );
                 return;
             }
 
-            g_windowValidOffsets.clear();
-            g_windowCandidateOffset = 0;
-            g_windowLastCandidateSuccess = false;
-            g_windowNegativeActive = true;
-            g_windowPositiveActive = true;
-            g_windowNextDistance = 1;
-            g_windowTryNegativeNext = true;
-            beginFrameWindowCandidate(layer);
-        };
+            if (onWholeFrame && roundedFrame < g_windowReferenceSamples.size()) {
+                auto sample = captureWindowSample(layer);
+                if (sample.valid) g_windowReferenceSamples[static_cast<size_t>(roundedFrame)] = sample;
 
-        if (g_windowCandidateOffset < 0 && !g_windowLastCandidateSuccess) {
-            g_windowNegativeActive = false;
-        } else if (g_windowCandidateOffset > 0 && !g_windowLastCandidateSuccess) {
-            g_windowPositiveActive = false;
+                if (roundedFrame >= g_windowNextCheckpointFrame) {
+                    saveWindowCheckpoint(layer, roundedFrame);
+                }
+            }
+
+            const bool reachedEnd = frameNow >= static_cast<double>(g_windowReferenceEndFrame);
+            if (layer->m_levelEndAnimationStarted || reachedEnd) {
+                finishWindowReferencePass(layer);
+            }
+            return;
         }
 
-        // Alternate earlier/later tests at each distance from the baseline.
-        // A failed side is skipped while the other side continues expanding.
-        while (g_windowNextDistance <= configuredWindowScanRadius()) {
-            if (g_windowTryNegativeNext) {
-                g_windowTryNegativeNext = false;
-                if (g_windowNegativeActive) {
-                    g_windowCandidateOffset = -g_windowNextDistance;
-                    beginFrameWindowCandidate(layer);
+        if (g_windowScanPhase != WindowScanPhase::Candidate) return;
+
+        if (layer->m_levelEndAnimationStarted) {
+            finishFrameWindowCandidate(layer, true);
+            return;
+        }
+
+        if (!layer->m_player1 || layer->m_player1->m_isDead) {
+            if (!g_windowCandidateReachedShift && g_windowCandidateFromCheckpoint) {
+                // A death before the shifted input means the restored path did
+                // not match the reference. Retry from the selected spawn.
+                auto& checkpoint = g_windowCheckpoints[g_windowChosenCheckpoint];
+                checkpoint.valid = false;
+                ++g_windowCheckpointFailures;
+                resetWindowReplayToSpawn(layer);
+                g_windowCandidateFromCheckpoint = false;
+                g_windowCandidateFallbackUsed = true;
+                g_windowCandidateReachedShift = false;
+                g_playingReplay = true;
+                return;
+            }
+            if (!g_windowCandidateReachedShift && g_windowCandidateFallbackUsed) {
+                abortFrameWindowAnalysis(
+                    layer,
+                    "The replay diverged before the tested input, even when replayed from the selected StartPos. This level is not deterministic enough for a trustworthy scan."
+                );
+                return;
+            }
+            finishFrameWindowCandidate(layer, false);
+            return;
+        }
+
+        if (onWholeFrame && frameNow < static_cast<double>(g_windowShiftedFrame) &&
+            roundedFrame < g_windowReferenceSamples.size()) {
+            auto const& reference = g_windowReferenceSamples[static_cast<size_t>(roundedFrame)];
+            auto current = captureWindowSample(layer);
+            if (reference.valid && !windowSamplesMatch(reference, current)) {
+                if (g_windowCandidateFromCheckpoint) {
+                    auto& checkpoint = g_windowCheckpoints[g_windowChosenCheckpoint];
+                    checkpoint.valid = false;
+                    ++g_windowCheckpointFailures;
+                    resetWindowReplayToSpawn(layer);
+                    g_windowCandidateFromCheckpoint = false;
+                    g_windowCandidateFallbackUsed = true;
+                    g_windowCandidateReachedShift = false;
+                    g_playingReplay = true;
                     return;
                 }
-            } else {
-                g_windowTryNegativeNext = true;
-                const int distance = g_windowNextDistance++;
-                if (g_windowPositiveActive) {
-                    g_windowCandidateOffset = distance;
-                    beginFrameWindowCandidate(layer);
-                    return;
-                }
+                abortFrameWindowAnalysis(
+                    layer,
+                    "The replay did not match the reference before the tested input. The level likely has random or stateful triggers; the scan was stopped instead of reporting misleading frame counts."
+                );
+                return;
             }
         }
 
-        completeTarget();
-    }
-
-    void startFrameWindowAnalysis() {
-        if (!g_replayLoaded || g_replay.inputs.empty()) {
-            showAlert("Frame Window Counter", "Import a GDR, GDR2, or JSON replay first.");
-            return;
+        if (frameNow >= static_cast<double>(g_windowCandidateEndFrame)) {
+            finishFrameWindowCandidate(layer, true);
         }
-        if (!g_activePlayLayer) {
-            showAlert("Frame Window Counter", "Enter a level before starting frame-window analysis.");
-            return;
-        }
-        if (std::abs(g_replay.framerate - 240.0) > 0.01) {
-            showAlert(
-                "Frame Window Counter",
-                fmt::format(
-                    "This first version measures windows at 240 TPS. Your replay is recorded at {:.2f} TPS. Import a 240 TPS replay for this analysis.",
-                    g_replay.framerate
-                )
-            );
-            return;
-        }
-
-        auto layer = g_activePlayLayer;
-        stopReplayPlayback();
-
-        // Use the same StartPos-versus-full-level detection as playback.
-        const bool hasSelectedStartPos = layer->m_startPosObject && !g_replay.platformer;
-        const uint64_t selectedStartOffset = calculateReplayStartOffset(layer);
-        const uint64_t replayDurationFrames = std::max(
-            g_replay.durationFrames, g_replay.lastFrame
-        );
-        const uint64_t tolerance = std::max<uint64_t>(
-            1, static_cast<uint64_t>(std::llround(g_replay.framerate * 0.25))
-        );
-        const bool replayUsesLocalTimeline =
-            hasSelectedStartPos &&
-            selectedStartOffset > replayDurationFrames &&
-            selectedStartOffset - replayDurationFrames > tolerance;
-
-        g_replayStartOffset = replayUsesLocalTimeline ? 0 : selectedStartOffset;
-        g_replaySkipBeforeFrame =
-            hasSelectedStartPos && !replayUsesLocalTimeline ? selectedStartOffset : 0;
-
-        g_windowTargets.clear();
-        for (size_t i = 0; i < g_replay.inputs.size(); ++i) {
-            if (g_replay.inputs[i].frame >= g_replaySkipBeforeFrame) {
-                g_windowTargets.push_back(i);
-            }
-        }
-
-        if (g_windowTargets.empty()) {
-            showAlert(
-                "Frame Window Counter",
-                "There are no replay inputs at or after the selected StartPos."
-            );
-            return;
-        }
-
-        g_windowResults.clear();
-        g_windowValidOffsets.clear();
-        g_windowTargetCursor = 0;
-        g_windowCandidateOffset = 0;
-        g_windowLastCandidateSuccess = false;
-        g_windowNegativeActive = true;
-        g_windowPositiveActive = true;
-        g_windowNextDistance = 1;
-        g_windowTryNegativeNext = true;
-        g_windowRestartPending = false;
-        g_analyzingWindows = true;
-        beginFrameWindowCandidate(layer);
     }
 
     void cancelFrameWindowAnalysis() {
         if (!g_analyzingWindows) return;
         auto layer = g_activePlayLayer;
         g_analyzingWindows = false;
+        g_windowReferencePass = false;
         g_windowRestartPending = false;
         g_playingReplay = false;
+        g_windowScanPhase = WindowScanPhase::Idle;
         releaseHeldButtons(layer);
+        clearWindowCheckpoints(layer);
         g_replayStatus = "WINDOW ANALYSIS CANCELLED";
     }
-
     void processReplayFrame(PlayLayer* layer) {
         if (!g_playingReplay || !layer) return;
 

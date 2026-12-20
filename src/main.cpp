@@ -64,7 +64,12 @@ namespace {
     std::vector<size_t> g_windowTargets;
     std::vector<int> g_windowValidOffsets;
     std::vector<FrameWindowResult> g_windowResults;
-    int g_windowCandidateOffset = -FRAME_WINDOW_SCAN_RADIUS;
+    int g_windowCandidateOffset = 0;
+    bool g_windowLastCandidateSuccess = false;
+    bool g_windowNegativeActive = true;
+    bool g_windowPositiveActive = true;
+    int g_windowNextDistance = 1;
+    bool g_windowTryNegativeNext = true;
     uint64_t g_windowCandidateEndFrame = 0;
     int g_windowDeathIgnoreUntilTick = 0;
 
@@ -329,6 +334,7 @@ namespace {
     void finishFrameWindowCandidate(PlayLayer* layer, bool success) {
         if (!g_analyzingWindows || g_windowRestartPending) return;
 
+        g_windowLastCandidateSuccess = success;
         if (success) g_windowValidOffsets.push_back(g_windowCandidateOffset);
         g_playingReplay = false;
         releaseHeldButtons(layer);
@@ -472,53 +478,92 @@ namespace {
     void advanceFrameWindowAnalysis(PlayLayer* layer) {
         if (!g_analyzingWindows || !layer) return;
 
-        if (g_windowCandidateOffset < FRAME_WINDOW_SCAN_RADIUS) {
-            ++g_windowCandidateOffset;
-            beginFrameWindowCandidate(layer);
-            return;
-        }
+        // Only measure the continuous window around the original timing.
+        // Test the original event first, then expand one frame at a time in
+        // both directions. Once one side fails, farther offsets on that side
+        // cannot widen the contiguous window and are skipped.
+        auto completeTarget = [&]() {
+            const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
+            auto const& target = g_replay.inputs[targetIndex];
+            const auto containsOffset = [](std::vector<int> const& values, int offset) {
+                return std::find(values.begin(), values.end(), offset) != values.end();
+            };
 
-        const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
-        auto const& target = g_replay.inputs[targetIndex];
-        const auto containsOffset = [](std::vector<int> const& values, int offset) {
-            return std::find(values.begin(), values.end(), offset) != values.end();
+            FrameWindowResult result;
+            result.eventIndex = targetIndex;
+            result.recordedFrame = target.frame;
+            result.down = target.down;
+            result.baselineValid = containsOffset(g_windowValidOffsets, 0);
+
+            if (result.baselineValid) {
+                for (int offset = -1; offset >= -FRAME_WINDOW_SCAN_RADIUS; --offset) {
+                    if (!containsOffset(g_windowValidOffsets, offset)) break;
+                    ++result.earlyFrames;
+                }
+                for (int offset = 1; offset <= FRAME_WINDOW_SCAN_RADIUS; ++offset) {
+                    if (!containsOffset(g_windowValidOffsets, offset)) break;
+                    ++result.lateFrames;
+                }
+                result.width = result.earlyFrames + 1 + result.lateFrames;
+            }
+            g_windowResults.push_back(result);
+
+            ++g_windowTargetCursor;
+            if (g_windowTargetCursor >= g_windowTargets.size()) {
+                g_analyzingWindows = false;
+                g_windowRestartPending = false;
+                g_playingReplay = false;
+                releaseHeldButtons(layer);
+                g_replayStatus = "WINDOW ANALYSIS COMPLETE";
+                showFrameWindowResults();
+                return;
+            }
+
+            g_windowValidOffsets.clear();
+            g_windowCandidateOffset = 0;
+            g_windowLastCandidateSuccess = false;
+            g_windowNegativeActive = true;
+            g_windowPositiveActive = true;
+            g_windowNextDistance = 1;
+            g_windowTryNegativeNext = true;
+            beginFrameWindowCandidate(layer);
         };
 
-        FrameWindowResult result;
-        result.eventIndex = targetIndex;
-        result.recordedFrame = target.frame;
-        result.down = target.down;
-        result.baselineValid = containsOffset(g_windowValidOffsets, 0);
-
-        // Only report the contiguous passing interval containing the original
-        // timing. Disconnected passing offsets are not part of its main window.
-        if (result.baselineValid) {
-            for (int offset = -1; offset >= -FRAME_WINDOW_SCAN_RADIUS; --offset) {
-                if (!containsOffset(g_windowValidOffsets, offset)) break;
-                ++result.earlyFrames;
-            }
-            for (int offset = 1; offset <= FRAME_WINDOW_SCAN_RADIUS; ++offset) {
-                if (!containsOffset(g_windowValidOffsets, offset)) break;
-                ++result.lateFrames;
-            }
-            result.width = result.earlyFrames + 1 + result.lateFrames;
-        }
-        g_windowResults.push_back(result);
-
-        ++g_windowTargetCursor;
-        if (g_windowTargetCursor >= g_windowTargets.size()) {
-            g_analyzingWindows = false;
-            g_windowRestartPending = false;
-            g_playingReplay = false;
-            releaseHeldButtons(layer);
-            g_replayStatus = "WINDOW ANALYSIS COMPLETE";
-            showFrameWindowResults();
+        // If the original timing is already invalid, this event has no
+        // survivable window around its recorded timing, so do not scan it.
+        if (g_windowCandidateOffset == 0 && !g_windowLastCandidateSuccess) {
+            completeTarget();
             return;
         }
 
-        g_windowValidOffsets.clear();
-        g_windowCandidateOffset = -FRAME_WINDOW_SCAN_RADIUS;
-        beginFrameWindowCandidate(layer);
+        if (g_windowCandidateOffset < 0 && !g_windowLastCandidateSuccess) {
+            g_windowNegativeActive = false;
+        } else if (g_windowCandidateOffset > 0 && !g_windowLastCandidateSuccess) {
+            g_windowPositiveActive = false;
+        }
+
+        // Alternate earlier/later tests at each distance from the baseline.
+        // A failed side is skipped while the other side continues expanding.
+        while (g_windowNextDistance <= FRAME_WINDOW_SCAN_RADIUS) {
+            if (g_windowTryNegativeNext) {
+                g_windowTryNegativeNext = false;
+                if (g_windowNegativeActive) {
+                    g_windowCandidateOffset = -g_windowNextDistance;
+                    beginFrameWindowCandidate(layer);
+                    return;
+                }
+            } else {
+                g_windowTryNegativeNext = true;
+                const int distance = g_windowNextDistance++;
+                if (g_windowPositiveActive) {
+                    g_windowCandidateOffset = distance;
+                    beginFrameWindowCandidate(layer);
+                    return;
+                }
+            }
+        }
+
+        completeTarget();
     }
 
     void startFrameWindowAnalysis() {
@@ -580,7 +625,12 @@ namespace {
         g_windowResults.clear();
         g_windowValidOffsets.clear();
         g_windowTargetCursor = 0;
-        g_windowCandidateOffset = -FRAME_WINDOW_SCAN_RADIUS;
+        g_windowCandidateOffset = 0;
+        g_windowLastCandidateSuccess = false;
+        g_windowNegativeActive = true;
+        g_windowPositiveActive = true;
+        g_windowNextDistance = 1;
+        g_windowTryNegativeNext = true;
         g_windowRestartPending = false;
         g_analyzingWindows = true;
         beginFrameWindowCandidate(layer);

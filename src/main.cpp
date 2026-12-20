@@ -979,9 +979,6 @@ namespace {
         g_injectingReplayInput = false;
 
         g_windowReferenceSamples.clear();
-        g_windowReferenceSamples.resize(
-            static_cast<size_t>(std::min<uint64_t>(g_windowReferenceEndFrame + 2, 10'000'000))
-        );
         g_windowNextCheckpointFrame = FRAME_WINDOW_CHECKPOINT_INTERVAL;
         g_windowLastProcessedFrame = 0;
         g_windowReferencePass = true;
@@ -999,10 +996,14 @@ namespace {
 
         const double frameNow = windowReplayFrameNow(layer);
         g_windowCurrentFrameFloat = frameNow;
-        const auto roundedFrame = static_cast<uint64_t>(std::max(0.0, std::llround(frameNow)));
+        const auto roundedFrame = static_cast<uint64_t>(std::max<long long>(0, std::llround(frameNow)));
         const bool onWholeFrame = std::fabs(frameNow - static_cast<double>(roundedFrame)) < 0.001;
 
         if (g_windowScanPhase == WindowScanPhase::Reference) {
+            if (layer->m_levelEndAnimationStarted) {
+                finishWindowReferencePass(layer);
+                return;
+            }
             if (!layer->m_player1 || layer->m_player1->m_isDead) {
                 abortFrameWindowAnalysis(
                     layer,
@@ -1011,7 +1012,17 @@ namespace {
                 return;
             }
 
-            if (onWholeFrame && roundedFrame < g_windowReferenceSamples.size()) {
+            if (onWholeFrame) {
+                if (roundedFrame > 1'000'000) {
+                    abortFrameWindowAnalysis(
+                        layer,
+                        "This replay exceeds the 1,000,000-frame reference limit. A trustworthy checkpoint scan cannot fit its reference path safely."
+                    );
+                    return;
+                }
+                if (roundedFrame >= g_windowReferenceSamples.size()) {
+                    g_windowReferenceSamples.resize(static_cast<size_t>(roundedFrame + 1));
+                }
                 auto sample = captureWindowSample(layer);
                 if (sample.valid) g_windowReferenceSamples[static_cast<size_t>(roundedFrame)] = sample;
 
@@ -1021,9 +1032,7 @@ namespace {
             }
 
             const bool reachedEnd = frameNow >= static_cast<double>(g_windowReferenceEndFrame);
-            if (layer->m_levelEndAnimationStarted || reachedEnd) {
-                finishWindowReferencePass(layer);
-            }
+            if (reachedEnd) finishWindowReferencePass(layer);
             return;
         }
 
@@ -1152,6 +1161,7 @@ namespace {
 
             auto local = input;
             if (fullLevelTimeline) local.frame -= selectedStartOffset;
+            if (!twoPlayerLevel) local.player2 = false;
             g_windowInputs.push_back(local);
         }
 
@@ -1338,8 +1348,11 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
         if (g_activePlayLayer == this) {
             g_stats = {};
             if (!g_startingReplay) {
-                if (g_analyzingWindows) finishFrameWindowCandidate(this, false);
-                else stopReplayPlayback();
+                if (g_analyzingWindows) {
+                    abortFrameWindowAnalysis(this, "The level was reset externally during analysis. The scan was cancelled.");
+                } else {
+                    stopReplayPlayback();
+                }
             }
         }
         PlayLayer::resetLevel();

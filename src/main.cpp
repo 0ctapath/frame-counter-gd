@@ -301,14 +301,18 @@ namespace {
             return;
         }
 
-        // GD keeps m_levelTime on the level's absolute zero-based timeline
-        // even when a StartPos is selected. Full-level recordings use that
-        // timeline directly; StartPos-local recordings subtract their spawn
-        // time so their frame zero lines up with the selected StartPos.
-        const double absoluteLevelFrameNow =
-            static_cast<double>(layer->m_gameState.m_levelTime) * g_replay.framerate;
+        // Use GD's integer simulation tick counter, not elapsed floating-point
+        // level time. In GD 2.2091, m_tickIndex advances by 2 raw units per
+        // normal 240 TPS physics frame (and by 1 for a half-step). Convert
+        // those raw ticks into the replay's own TPS frame units.
+        //
+        // This function is called BEFORE the original processCommands, so the
+        // injected input is present when GD consumes the current command step.
+        const double absoluteReplayFrameNow =
+            static_cast<double>(layer->m_tickIndex) *
+            (g_replay.framerate / 480.0);
         const double replayFrameNow = std::max(
-            0.0, absoluteLevelFrameNow - static_cast<double>(g_replayStartOffset)
+            0.0, absoluteReplayFrameNow - static_cast<double>(g_replayStartOffset)
         );
 
         while (g_replayIndex < g_replay.inputs.size()) {
@@ -489,14 +493,14 @@ class $modify(FrameHUDPauseLayer, PauseLayer) {
 
 class $modify(FrameHUDBaseLayer, GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
-        // Dispatch at GD's simulation-command boundary, not the rendered-frame
-        // update, so inputs are queued on the same timeline as recorded macros.
-        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
-
+        // Inject just before GD consumes this command step. Calling handleButton
+        // after the original function applies the input one command too late.
         auto layer = g_activePlayLayer;
         if (layer && static_cast<GJBaseGameLayer*>(layer) == this && g_playingReplay) {
             processReplayFrame(layer);
         }
+
+        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
     }
 
     void handleButton(bool down, int button, bool isPlayer1) {

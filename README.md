@@ -12,11 +12,11 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 - Replays imported input events, including press/release state and player 1/player 2 events.
 - Schedules replay events using GD's integer simulation tick counter at the recording TPS (the HUD TPS setting does not affect playback).
 - Supports classic-mode editor StartPos playback by calculating the StartPos time offset, anchoring to the spawn tick, seeking past earlier events, and restoring buttons held at the spawn point.
-- Measures per-input frame windows at 240 TPS using an adaptive scan: it tests the original timing first, then expands earlier and later one frame at a time, stopping in a direction after its first failed attempt. Each attempt replays the imported click pattern and checks survival through the next three input events.
-- Runs the replay at normal game speed to keep the 240 TPS replay clock aligned with the game simulation. The scan radius is configurable from 1 to 6 frames per direction; it defaults to ±2 for a faster first pass.
-- Displays a compact histogram for all tested presses and releases, counting the total number of valid timing positions. `0F` means no tested position survived, `1F` means exactly one position survived, and so on.
+- Measures each input's frame window after one reference replay, using saved game checkpoints, restored-state verification and an exponential/binary search for early and late limits. Invalid checkpoints fall back to a replay from the selected StartPos.
+- Simulates real fixed 240 TPS game updates in batches under a configurable per-frame time budget. It does not use a global scheduler speedhack. The scan radius is configurable from ±1 to ±6 frames.
+- Displays a compact histogram using the total number of valid timing positions: `0F` = none, `1F` = one, `2F` = two, and so on. The original timing is included when it survives.
 
-**Important:** `STATS` reports press-event spacing; use `WINDOWS` for survivability-based timing-window estimates. Each result tests one event at a time, keeps every other event unchanged, and validates survival through the next three input events only. The reported window is the number of tested timing positions that survived: `0F` means none, `1F` means exactly one, and `2F` means two. When the original timing fails, the counter also probes nearby earlier/later positions before reporting zero. This is a local estimate, not a guarantee that the altered macro survives to the end of the level.
+**Important:** `STATS` reports press-event spacing; use `WINDOWS` for survivability-based timing-window estimates. Each result shifts one press or release at a time while every other event keeps its recorded timing. It validates survival through the next input for the same player (or the macro end for that player's last input). `0F` means no valid tested timing position; `1F` means exactly one; `2F` means exactly two. This is a local survivability estimate, not a mathematical proof of all possible timings.
 
 ## Supported replay data
 
@@ -47,7 +47,7 @@ Compact array events may be `[frame, button, down]` or `[frame, button, player2,
 4. Check that the selected replay belongs to the level currently open.
 5. Select **PLAY**. FrameHUD closes the pause menu, restarts at the currently selected editor StartPos (if any), aligns the replay to that position, and begins injecting the remaining inputs.
 6. Pause again and select **STOP** to stop playback, or **STATS** to see event counts and press spacing.
-7. Select **WINDOWS** to run the frame-window counter. It tests each recorded press and release at the original timing first, then checks earlier and later offsets up to the configured scan radius. The default radius is ±2 frames; increase **Window Scan Radius** to ±6 for a wider but slower scan. It stops checking a direction after the first failed attempt. Each attempt restarts the level and runs at normal speed to keep replay timing reliable; select **CANCEL** from the pause menu to stop the analysis.
+7. Select **WINDOWS** to run the frame-window counter. FrameHUD first replays the macro once and saves checkpoints every **Window Checkpoint Interval** frames. It then restores a checkpoint before each input, verifies the restored player state, and tests earlier/later timing shifts using exponential and binary search. If a checkpoint does not match the reference replay, that input falls back to a replay from the selected StartPos. The scan uses fixed 240 TPS simulation batches; **Window Scan Time Budget** controls how much work is done per rendered frame. Select **CANCEL** from the pause menu to stop the analysis.
 
 Use playback only with a replay made for the same level and compatible game conditions. FrameHUD does not currently validate the level ID/name against the open level, reproduce random seeds, or correct physics differences. Nondeterministic triggers, physics bypass differences, and version mismatches can make playback diverge.
 
@@ -96,12 +96,12 @@ Remove-Item -Recurse -Force .\build -ErrorAction SilentlyContinue
 geode build --ninja
 ```
 
-A successful build should produce a `.geode` package in the build output folder. The v0.4.3 build corrects total-window counting but still needs a fresh local Windows build and in-game validation.
+A successful build should produce a `.geode` package in the build output folder. The v0.5.0 checkpoint and batched-simulation engine needs a fresh local Windows build and in-game validation.
 
 ## Current limitations / next milestone
 
 - **Not yet build-verified:** the feature branch needs a Windows build with Geode SDK 6.1.0 and in-game validation before it should replace the working v0.1.3 build.
-- **Window estimates are local and empirical:** the counter changes one input at a time and checks survival through the next three events only. It does not prove that the rest of the full macro still survives. A checkpoint-based restore engine with reference-state validation is still needed to make long scans substantially faster without sacrificing accuracy.
+- **Window estimates are local and empirical:** only the segment from a saved checkpoint through the next same-player input is simulated for each candidate. The restored player state is compared with the reference replay before accepting a checkpoint. Randomized triggers or world-state differences that are not visible in the player sample can still make a result unreliable.
 - Replay playback and frame-window input injection still need in-game testing, especially with pause, death, dual mode, and platformer mode. Classic-mode StartPos alignment uses the replay frame rate and the game's time-for-position calculation; platformer StartPos offsets are not implemented.
 - Level name/ID and RNG seed are parsed but are not yet checked/restored against the current level.
 - Bot-specific extension fields are skipped, not interpreted.

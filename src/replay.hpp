@@ -109,7 +109,7 @@ namespace framehud {
         if (output.framerate <= 0.0) {
             output.framerate = jsonNumber(metadata, {"framerate", "fps", "tps"}, 240.0);
         }
-        if (output.framerate <= 0.0 || output.framerate > 2000.0) {
+        if (!std::isfinite(output.framerate) || output.framerate <= 0.0 || output.framerate > 2000.0) {
             error = "The JSON replay has an invalid frame rate.";
             return false;
         }
@@ -300,7 +300,7 @@ namespace framehud {
             return false;
         }
 
-        if (framerate <= 0.0 || framerate > 2000.0) {
+        if (!std::isfinite(framerate) || framerate <= 0.0 || framerate > 2000.0) {
             error = "The GDR replay contains an invalid frame rate.";
             return false;
         }
@@ -313,6 +313,10 @@ namespace framehud {
             uint64_t delta = 0;
             if (!reader.readVar(delta)) {
                 error = "The GDR death-frame section is truncated.";
+                return false;
+            }
+            if (delta > UINT64_MAX - frame) {
+                error = "The GDR death-frame data overflows its frame counter.";
                 return false;
             }
             frame += delta;
@@ -350,6 +354,10 @@ namespace framehud {
             const uint64_t delta = output.platformer ? (packed >> 3) : (packed >> 1);
 
             const size_t playerIndex = player2 ? 1 : 0;
+            if (delta > UINT64_MAX - playerFrames[playerIndex]) {
+                error = "The GDR input frame data overflows its frame counter.";
+                return false;
+            }
             playerFrames[playerIndex] += delta;
 
             // In platformer replays button 0 is the "none" value, not jump.
@@ -396,6 +404,10 @@ namespace framehud {
     ) {
         if (bytes.empty()) {
             error = "The selected replay file is empty.";
+            return false;
+        }
+        if (bytes.size() > 64 * 1024 * 1024) {
+            error = "Replay files larger than 64 MB are not accepted.";
             return false;
         }
 

@@ -414,15 +414,12 @@ namespace {
 
     bool windowSamplesMatch(WindowSample const& a, WindowSample const& b) {
         if (!a.valid || !b.valid || a.dual != b.dual) return false;
-        constexpr float positionTolerance = 0.02f;
-        constexpr double velocityTolerance = 0.05;
-        if (std::fabs(a.x1 - b.x1) > positionTolerance ||
-            std::fabs(a.y1 - b.y1) > positionTolerance ||
-            std::fabs(a.yVelocity1 - b.yVelocity1) > velocityTolerance) return false;
+        // A checkpoint is accepted only when the restored player sample is
+        // bit-for-bit equal to the reference replay sample. A near match is
+        // not enough for a frame-window measurement.
+        if (a.x1 != b.x1 || a.y1 != b.y1 || a.yVelocity1 != b.yVelocity1) return false;
         if (a.dual &&
-            (std::fabs(a.x2 - b.x2) > positionTolerance ||
-             std::fabs(a.y2 - b.y2) > positionTolerance ||
-             std::fabs(a.yVelocity2 - b.yVelocity2) > velocityTolerance)) return false;
+            (a.x2 != b.x2 || a.y2 != b.y2 || a.yVelocity2 != b.yVelocity2)) return false;
         return true;
     }
 

@@ -41,7 +41,40 @@ namespace {
     // For full-level recordings, ignore inputs that occurred before the selected StartPos.
     uint64_t g_replaySkipBeforeFrame = 0;
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
+
+    constexpr int FRAME_WINDOW_SCAN_RADIUS = 6;
+    constexpr int FRAME_WINDOW_VALIDATION_EVENTS = 3;
+    constexpr uint64_t FRAME_WINDOW_VALIDATION_TAIL = 16;
+    constexpr int RESET_SETTLE_TICKS = 32;
+
+    struct FrameWindowResult {
+        size_t eventIndex = 0;
+        uint64_t recordedFrame = 0;
+        bool down = true;
+        int width = 0;
+        int earlyFrames = 0;
+        int lateFrames = 0;
+        bool baselineValid = false;
+    };
+
+    std::vector<framehud::ReplayEvent> g_playbackInputs;
+    bool g_analyzingWindows = false;
+    bool g_windowRestartPending = false;
+    size_t g_windowTargetCursor = 0;
+    std::vector<size_t> g_windowTargets;
+    std::vector<int> g_windowValidOffsets;
+    std::vector<FrameWindowResult> g_windowResults;
+    int g_windowCandidateOffset = -FRAME_WINDOW_SCAN_RADIUS;
+    uint64_t g_windowCandidateEndFrame = 0;
+    int g_windowDeathIgnoreUntilTick = 0;
+
     std::string g_replayStatus = "NO REPLAY";
+
+    void finishFrameWindowCandidate(PlayLayer* layer, bool success);
+    void beginFrameWindowCandidate(PlayLayer* layer);
+    void advanceFrameWindowAnalysis(PlayLayer* layer);
+    void startFrameWindowAnalysis();
+    void cancelFrameWindowAnalysis();
 
     int configuredTPS() {
         auto value = Mod::get()->getSettingValue<int64_t>("ticks-per-second");
@@ -83,7 +116,10 @@ namespace {
         releaseHeldButtons(g_activePlayLayer);
         g_playingReplay = false;
         g_finishPending = false;
+        g_analyzingWindows = false;
+        g_windowRestartPending = false;
         g_replayIndex = 0;
+        g_playbackInputs.clear();
         g_replayStatus = g_replayLoaded ? "REPLAY READY" : "NO REPLAY";
         if (showMessage) showAlert("FrameHUD", "Replay playback stopped.");
     }
@@ -249,6 +285,7 @@ namespace {
         g_replayStartOffset = replayUsesLocalTimeline ? 0 : selectedStartOffset;
         g_replaySkipBeforeFrame =
             hasSelectedStartPos && !replayUsesLocalTimeline ? selectedStartOffset : 0;
+        g_playbackInputs = g_replay.inputs;
         g_replayIndex = 0;
         g_heldButtons = {};
 
@@ -256,9 +293,9 @@ namespace {
         // was already held at the spawn point (important for ship/wave holds).
         const bool twoPlayerLevel =
             layer->m_levelSettings && layer->m_levelSettings->m_twoPlayerMode;
-        while (g_replayIndex < g_replay.inputs.size() &&
-               g_replay.inputs[g_replayIndex].frame < g_replaySkipBeforeFrame) {
-            auto const& event = g_replay.inputs[g_replayIndex];
+        while (g_replayIndex < g_playbackInputs.size() &&
+               g_playbackInputs[g_replayIndex].frame < g_replaySkipBeforeFrame) {
+            auto const& event = g_playbackInputs[g_replayIndex];
             const bool isPlayer2 = event.player2 && twoPlayerLevel;
             const size_t player = isPlayer2 ? 1 : 0;
             const int button = std::clamp<int>(event.button, 1, 3);
@@ -289,6 +326,276 @@ namespace {
         }
     }
 
+    void finishFrameWindowCandidate(PlayLayer* layer, bool success) {
+        if (!g_analyzingWindows || g_windowRestartPending) return;
+
+        if (success) g_windowValidOffsets.push_back(g_windowCandidateOffset);
+        g_playingReplay = false;
+        releaseHeldButtons(layer);
+        g_windowRestartPending = true;
+
+        g_replayStatus = fmt::format(
+            "WINDOWS {}/{}  SHIFT {:+}F",
+            g_windowTargetCursor + 1, g_windowTargets.size(), g_windowCandidateOffset
+        );
+    }
+
+    void showFrameWindowResults() {
+        std::array<size_t, FRAME_WINDOW_SCAN_RADIUS * 2 + 2> histogram{};
+        size_t noBaseline = 0;
+        size_t totalWidth = 0;
+        size_t pressCount = 0;
+        size_t releaseCount = 0;
+
+        for (auto const& result : g_windowResults) {
+            if (result.down) ++pressCount;
+            else ++releaseCount;
+
+            if (!result.baselineValid || result.width <= 0) {
+                ++noBaseline;
+                continue;
+            }
+
+            const auto bin = static_cast<size_t>(std::min(
+                result.width, FRAME_WINDOW_SCAN_RADIUS * 2 + 1
+            ));
+            ++histogram[bin];
+            totalWidth += static_cast<size_t>(result.width);
+        }
+
+        const size_t validResults = g_windowResults.size() - noBaseline;
+        const double averageWidth = validResults > 0
+            ? static_cast<double>(totalWidth) / static_cast<double>(validResults)
+            : 0.0;
+
+        std::string report = fmt::format(
+            "Analyzed inputs: {}\nPresses: {}  Releases: {}\nScan range: -{} to +{} frames at 240 TPS\nValidation: survive the next {} input events\n\nFRAME WINDOW COUNTS (press + release)\n",
+            g_windowResults.size(), pressCount, releaseCount,
+            FRAME_WINDOW_SCAN_RADIUS, FRAME_WINDOW_SCAN_RADIUS,
+            FRAME_WINDOW_VALIDATION_EVENTS
+        );
+
+        for (int width = 1; width <= FRAME_WINDOW_SCAN_RADIUS * 2; ++width) {
+            report += fmt::format("{} frame{}: {}\n",
+                width, width == 1 ? "" : "s", histogram[static_cast<size_t>(width)]);
+        }
+        report += fmt::format("{}+ frames: {}\n",
+            FRAME_WINDOW_SCAN_RADIUS * 2 + 1,
+            histogram[FRAME_WINDOW_SCAN_RADIUS * 2 + 1]);
+        report += fmt::format(
+            "\nInputs without a valid original timing: {}\nAverage measured window: {:.2f} frames\n\nA window is the contiguous set of tested offsets around the original input that survived. The largest result is capped by the scan range.",
+            noBaseline, averageWidth
+        );
+
+        showAlert("Frame Window Counter", report);
+    }
+
+    void beginFrameWindowCandidate(PlayLayer* layer) {
+        if (!g_analyzingWindows || !layer ||
+            g_windowTargetCursor >= g_windowTargets.size()) return;
+
+        const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
+        auto const& originalTarget = g_replay.inputs[targetIndex];
+        const int64_t shiftedFrame =
+            static_cast<int64_t>(originalTarget.frame) + g_windowCandidateOffset;
+
+        // A candidate before the recording or selected spawn cannot be tested.
+        if (shiftedFrame < 0 ||
+            static_cast<uint64_t>(shiftedFrame) < g_replaySkipBeforeFrame) {
+            finishFrameWindowCandidate(layer, false);
+            return;
+        }
+
+        g_playbackInputs = g_replay.inputs;
+        g_playbackInputs[targetIndex].frame = static_cast<uint64_t>(shiftedFrame);
+        std::stable_sort(
+            g_playbackInputs.begin(), g_playbackInputs.end(),
+            [](auto const& a, auto const& b) { return a.frame < b.frame; }
+        );
+
+        // Validate through the next three input events. For the last events,
+        // validate through the recorded end of the macro instead.
+        const size_t validationIndex = targetIndex + FRAME_WINDOW_VALIDATION_EVENTS;
+        uint64_t validationFrame = 0;
+        if (validationIndex < g_replay.inputs.size()) {
+            validationFrame = g_replay.inputs[validationIndex].frame;
+        } else {
+            validationFrame = std::max(g_replay.durationFrames, g_replay.lastFrame);
+        }
+        validationFrame = std::max(
+            validationFrame, static_cast<uint64_t>(shiftedFrame)
+        );
+        g_windowCandidateEndFrame = validationFrame + FRAME_WINDOW_VALIDATION_TAIL;
+
+        releaseHeldButtons(layer);
+        g_startingReplay = true;
+        layer->resetLevel();
+        g_startingReplay = false;
+
+        // Anchor this test run to the tick counter at the selected spawn.
+        g_replayStartTickBase = layer->m_tickIndex;
+        g_replayIndex = 0;
+        g_heldButtons = {};
+        g_windowDeathIgnoreUntilTick = layer->m_tickIndex + RESET_SETTLE_TICKS;
+
+        // Restore button state carried into the StartPos by earlier events.
+        const bool twoPlayerLevel =
+            layer->m_levelSettings && layer->m_levelSettings->m_twoPlayerMode;
+        while (g_replayIndex < g_playbackInputs.size() &&
+               g_playbackInputs[g_replayIndex].frame < g_replaySkipBeforeFrame) {
+            auto const& event = g_playbackInputs[g_replayIndex];
+            const bool isPlayer2 = event.player2 && twoPlayerLevel;
+            const size_t player = isPlayer2 ? 1 : 0;
+            const int button = std::clamp<int>(event.button, 1, 3);
+            g_heldButtons[player][button] = event.down;
+            ++g_replayIndex;
+        }
+
+        g_injectingReplayInput = true;
+        for (size_t player = 0; player < g_heldButtons.size(); ++player) {
+            for (int button = 1; button <= 3; ++button) {
+                if (g_heldButtons[player][button]) {
+                    layer->handleButton(true, button, player == 0);
+                }
+            }
+        }
+        g_injectingReplayInput = false;
+
+        g_finishPending = false;
+        g_playingReplay = true;
+        g_replayStatus = fmt::format(
+            "WINDOWS {}/{}  SHIFT {:+}F",
+            g_windowTargetCursor + 1, g_windowTargets.size(), g_windowCandidateOffset
+        );
+    }
+
+    void advanceFrameWindowAnalysis(PlayLayer* layer) {
+        if (!g_analyzingWindows || !layer) return;
+
+        if (g_windowCandidateOffset < FRAME_WINDOW_SCAN_RADIUS) {
+            ++g_windowCandidateOffset;
+            beginFrameWindowCandidate(layer);
+            return;
+        }
+
+        const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
+        auto const& target = g_replay.inputs[targetIndex];
+        const auto containsOffset = [](std::vector<int> const& values, int offset) {
+            return std::find(values.begin(), values.end(), offset) != values.end();
+        };
+
+        FrameWindowResult result;
+        result.eventIndex = targetIndex;
+        result.recordedFrame = target.frame;
+        result.down = target.down;
+        result.baselineValid = containsOffset(g_windowValidOffsets, 0);
+
+        // Only report the contiguous passing interval containing the original
+        // timing. Disconnected passing offsets are not part of its main window.
+        if (result.baselineValid) {
+            for (int offset = -1; offset >= -FRAME_WINDOW_SCAN_RADIUS; --offset) {
+                if (!containsOffset(g_windowValidOffsets, offset)) break;
+                ++result.earlyFrames;
+            }
+            for (int offset = 1; offset <= FRAME_WINDOW_SCAN_RADIUS; ++offset) {
+                if (!containsOffset(g_windowValidOffsets, offset)) break;
+                ++result.lateFrames;
+            }
+            result.width = result.earlyFrames + 1 + result.lateFrames;
+        }
+        g_windowResults.push_back(result);
+
+        ++g_windowTargetCursor;
+        if (g_windowTargetCursor >= g_windowTargets.size()) {
+            g_analyzingWindows = false;
+            g_windowRestartPending = false;
+            g_playingReplay = false;
+            releaseHeldButtons(layer);
+            g_replayStatus = "WINDOW ANALYSIS COMPLETE";
+            showFrameWindowResults();
+            return;
+        }
+
+        g_windowValidOffsets.clear();
+        g_windowCandidateOffset = -FRAME_WINDOW_SCAN_RADIUS;
+        beginFrameWindowCandidate(layer);
+    }
+
+    void startFrameWindowAnalysis() {
+        if (!g_replayLoaded || g_replay.inputs.empty()) {
+            showAlert("Frame Window Counter", "Import a GDR, GDR2, or JSON replay first.");
+            return;
+        }
+        if (!g_activePlayLayer) {
+            showAlert("Frame Window Counter", "Enter a level before starting frame-window analysis.");
+            return;
+        }
+        if (std::abs(g_replay.framerate - 240.0) > 0.01) {
+            showAlert(
+                "Frame Window Counter",
+                fmt::format(
+                    "This first version measures windows at 240 TPS. Your replay is recorded at {:.2f} TPS. Import a 240 TPS replay for this analysis.",
+                    g_replay.framerate
+                )
+            );
+            return;
+        }
+
+        auto layer = g_activePlayLayer;
+        stopReplayPlayback();
+
+        // Use the same StartPos-versus-full-level detection as playback.
+        const bool hasSelectedStartPos = layer->m_startPosObject && !g_replay.platformer;
+        const uint64_t selectedStartOffset = calculateReplayStartOffset(layer);
+        const uint64_t replayDurationFrames = std::max(
+            g_replay.durationFrames, g_replay.lastFrame
+        );
+        const uint64_t tolerance = std::max<uint64_t>(
+            1, static_cast<uint64_t>(std::llround(g_replay.framerate * 0.25))
+        );
+        const bool replayUsesLocalTimeline =
+            hasSelectedStartPos &&
+            selectedStartOffset > replayDurationFrames &&
+            selectedStartOffset - replayDurationFrames > tolerance;
+
+        g_replayStartOffset = replayUsesLocalTimeline ? 0 : selectedStartOffset;
+        g_replaySkipBeforeFrame =
+            hasSelectedStartPos && !replayUsesLocalTimeline ? selectedStartOffset : 0;
+
+        g_windowTargets.clear();
+        for (size_t i = 0; i < g_replay.inputs.size(); ++i) {
+            if (g_replay.inputs[i].frame >= g_replaySkipBeforeFrame) {
+                g_windowTargets.push_back(i);
+            }
+        }
+
+        if (g_windowTargets.empty()) {
+            showAlert(
+                "Frame Window Counter",
+                "There are no replay inputs at or after the selected StartPos."
+            );
+            return;
+        }
+
+        g_windowResults.clear();
+        g_windowValidOffsets.clear();
+        g_windowTargetCursor = 0;
+        g_windowCandidateOffset = -FRAME_WINDOW_SCAN_RADIUS;
+        g_windowRestartPending = false;
+        g_analyzingWindows = true;
+        beginFrameWindowCandidate(layer);
+    }
+
+    void cancelFrameWindowAnalysis() {
+        if (!g_analyzingWindows) return;
+        auto layer = g_activePlayLayer;
+        g_analyzingWindows = false;
+        g_windowRestartPending = false;
+        g_playingReplay = false;
+        releaseHeldButtons(layer);
+        g_replayStatus = "WINDOW ANALYSIS CANCELLED";
+    }
+
     void processReplayFrame(PlayLayer* layer) {
         if (!g_playingReplay || !layer) return;
 
@@ -302,7 +609,17 @@ namespace {
             return;
         }
 
-        if (!layer->m_player1 || layer->m_player1->m_isDead || layer->m_levelEndAnimationStarted) {
+        if (g_analyzingWindows) {
+            if (layer->m_tickIndex < g_windowDeathIgnoreUntilTick) return;
+            if (!layer->m_player1 || layer->m_player1->m_isDead) {
+                finishFrameWindowCandidate(layer, false);
+                return;
+            }
+            if (layer->m_levelEndAnimationStarted) {
+                finishFrameWindowCandidate(layer, true);
+                return;
+            }
+        } else if (!layer->m_player1 || layer->m_player1->m_isDead || layer->m_levelEndAnimationStarted) {
             stopReplayPlayback();
             return;
         }
@@ -324,8 +641,8 @@ namespace {
         const double replayFrameNow =
             static_cast<double>(g_replayStartOffset) + elapsedReplayFrames;
 
-        while (g_replayIndex < g_replay.inputs.size()) {
-            auto const& event = g_replay.inputs[g_replayIndex];
+        while (g_replayIndex < g_playbackInputs.size()) {
+            auto const& event = g_playbackInputs[g_replayIndex];
             if (static_cast<double>(event.frame) > replayFrameNow) break;
 
             // Some levels report a false P2 flag even in solo play. Only
@@ -344,10 +661,17 @@ namespace {
             ++g_replayIndex;
         }
 
+        if (g_analyzingWindows) {
+            if (replayFrameNow >= static_cast<double>(g_windowCandidateEndFrame)) {
+                finishFrameWindowCandidate(layer, true);
+            }
+            return;
+        }
+
         const uint64_t replayDurationFrames = std::max(
             g_replay.durationFrames, g_replay.lastFrame
         );
-        if (g_replayIndex >= g_replay.inputs.size() &&
+        if (g_replayIndex >= g_playbackInputs.size() &&
             replayFrameNow >= static_cast<double>(replayDurationFrames)) {
             g_finishPending = true;
             g_replayStatus = "FINISHING";

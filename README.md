@@ -10,7 +10,8 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 - Adds optional `IMPORT`, `PLAY`/`STOP`, and `STATS` controls to the level pause menu (not over live gameplay).
 - Imports modern binary GDR/GDR2 replay files and JSON replay files.
 - Replays imported input events, including press/release state and player 1/player 2 events.
-- Converts replay event frames from the recording TPS to the HUD's configured TPS.
+- Schedules replay events against elapsed level time at the recording TPS (the HUD TPS setting does not affect playback).
+- Supports classic-mode editor StartPos playback by calculating the StartPos time offset, seeking past earlier events, and restoring buttons held at the spawn point.
 
 **Important:** `STATS` reports press-event spacing. This is not the true early/late frame window of an input. Automatic survivability testing that shifts one input earlier/later and checks whether the run survives is not implemented yet.
 
@@ -41,7 +42,7 @@ Compact array events may be `[frame, button, down]` or `[frame, button, player2,
 2. Pause the level to open the pause menu.
 3. Select **IMPORT** and choose a replay file.
 4. Check that the selected replay belongs to the level currently open.
-5. Select **PLAY**. FrameHUD closes the pause menu, restarts the current attempt, and begins injecting the saved inputs.
+5. Select **PLAY**. FrameHUD closes the pause menu, restarts at the currently selected editor StartPos (if any), aligns the replay to that position, and begins injecting the remaining inputs.
 6. Pause again and select **STOP** to stop playback, or **STATS** to see event counts and press spacing.
 
 Use playback only with a replay made for the same level and compatible game conditions. FrameHUD does not currently validate the level ID/name against the open level, reproduce random seeds, or correct physics differences. Nondeterministic triggers, physics bypass differences, and version mismatches can make playback diverge.
@@ -97,7 +98,7 @@ A successful build should produce a `.geode` package in the build output folder.
 
 - **Not yet build-verified:** the feature branch needs a Windows build with Geode SDK 6.1.0 and in-game validation before it should replace the working v0.1.3 build.
 - **No true input-window solver yet:** calculating an actual early/late window requires controlled playback tests that move one input at a time and verify survival through the next input. The STATS panel only calculates press spacing.
-- Replay playback timing and injected input behavior need in-game testing, especially with pause, death, dual mode, platformer mode, and physics bypass.
+- Replay playback timing and injected input behavior still need in-game testing, especially with pause, death, dual mode, platformer mode, and non-standard TPS / physics bypass. Classic-mode StartPos alignment uses the replay frame rate and the game's time-for-position calculation; platformer StartPos offsets are not implemented.
 - Level name/ID and RNG seed are parsed but are not yet checked/restored against the current level.
 - Bot-specific extension fields are skipped, not interpreted.
 - The parser rejects unsupported or malformed files rather than attempting to guess their event layout.

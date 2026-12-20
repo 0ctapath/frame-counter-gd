@@ -984,14 +984,23 @@ namespace {
 
         if (success) {
             g_windowLastGood = g_windowProbe;
-            if (g_windowLastGood >= g_windowSearchMax) {
-                finishWindowSide(layer);
-                return;
+            if (g_windowFirstBad >= 0) {
+                if (g_windowFirstBad - g_windowLastGood <= 1) {
+                    finishWindowSide(layer);
+                    return;
+                }
+                g_windowProbe = g_windowLastGood +
+                    (g_windowFirstBad - g_windowLastGood) / 2;
+            } else {
+                if (g_windowLastGood >= g_windowSearchMax) {
+                    finishWindowSide(layer);
+                    return;
+                }
+                g_windowProbe = std::min(
+                    g_windowSearchMax,
+                    std::max(g_windowLastGood + 1, g_windowLastGood * 2)
+                );
             }
-            g_windowProbe = std::min(
-                g_windowSearchMax,
-                std::max(g_windowLastGood + 1, g_windowLastGood * 2)
-            );
         } else {
             g_windowFirstBad = g_windowProbe;
             if (g_windowFirstBad - g_windowLastGood <= 1) {
@@ -1102,6 +1111,10 @@ namespace {
 
                 if (roundedFrame >= g_windowNextCheckpointFrame) {
                     saveWindowCheckpoint(layer, roundedFrame);
+                    g_replayStatus = fmt::format(
+                        "WINDOW PREP  {} / {}F  {} CHECKPOINTS",
+                        roundedFrame, g_windowReferenceEndFrame, g_windowCheckpoints.size()
+                    );
                 }
             }
 
@@ -1143,7 +1156,11 @@ namespace {
             return;
         }
 
-        if (onWholeFrame && frameNow < static_cast<double>(g_windowShiftedFrame) &&
+        const bool compareReferenceFrame =
+            frameNow < static_cast<double>(g_windowShiftedFrame) ||
+            (g_windowSearchSide == 0 &&
+             frameNow <= static_cast<double>(g_windowShiftedFrame));
+        if (onWholeFrame && compareReferenceFrame &&
             roundedFrame < g_windowReferenceSamples.size()) {
             auto const& reference = g_windowReferenceSamples[static_cast<size_t>(roundedFrame)];
             auto current = captureWindowSample(layer);

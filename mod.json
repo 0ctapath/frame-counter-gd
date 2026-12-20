@@ -21,7 +21,7 @@
         },
         "show-replay-controls": {
             "name": "Show Replay Controls",
-            "description": "Show IMPORT, PLAY and STATS controls during gameplay.",
+            "description": "Show replay controls in the level pause menu.",
             "type": "bool",
             "default": true
         },

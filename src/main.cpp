@@ -1,16 +1,21 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/ui/GeodeUI.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <functional>
 #include <string>
+
+#include "replay.hpp"
 
 using namespace geode::prelude;
 
 namespace {
-    // Do not use PlayLayer::get() here. On some 2.2091 Windows builds, the
-    // GameManager play-layer binding can be unsafe. We retain the layer that
-    // entered setupHasCompleted and clear it when that layer quits/dies.
+    // Keep an explicit pointer instead of calling PlayLayer::get(); this avoids
+    // relying on the unsafe play-layer GameManager binding on some GD 2.2091 builds.
     PlayLayer* g_activePlayLayer = nullptr;
 
     struct SessionStats {
@@ -19,6 +24,15 @@ namespace {
         int lastGap = -1;
     } g_stats;
 
+    framehud::ReplayData g_replay;
+    bool g_replayLoaded = false;
+    bool g_playingReplay = false;
+    bool g_injectingReplayInput = false;
+    bool g_startingReplay = false;
+    size_t g_replayIndex = 0;
+    std::array<std::array<bool, 4>, 2> g_heldButtons{};
+    std::string g_replayStatus = "NO REPLAY";
+
     int configuredTPS() {
         auto value = Mod::get()->getSettingValue<int64_t>("ticks-per-second");
         return static_cast<int>(std::clamp<int64_t>(value, 1, 1000));
@@ -26,8 +40,6 @@ namespace {
 
     int frameAt(GJBaseGameLayer* layer) {
         if (!layer) return 1;
-        // Same frame-number convention used by macro/frame-window tooling:
-        // frame = int(levelTime * TPS) + 1.
         return static_cast<int>(layer->m_gameState.m_levelTime * configuredTPS()) + 1;
     }
 
@@ -35,15 +47,196 @@ namespace {
         if (g_stats.lastGap < 0) return "--";
         return std::to_string(g_stats.lastGap) + "F";
     }
+
+    void showAlert(std::string const& title, std::string const& message) {
+        FLAlertLayer::create(title.c_str(), message.c_str(), "OK")->show();
+    }
+
+    void releaseHeldButtons(PlayLayer* layer) {
+        if (!layer) {
+            g_heldButtons = {};
+            return;
+        }
+
+        g_injectingReplayInput = true;
+        for (size_t player = 0; player < g_heldButtons.size(); ++player) {
+            for (int button = 1; button <= 3; ++button) {
+                if (!g_heldButtons[player][button]) continue;
+                layer->handleButton(false, button, player == 0);
+                g_heldButtons[player][button] = false;
+            }
+        }
+        g_injectingReplayInput = false;
+    }
+
+    void stopReplayPlayback(bool showMessage = false) {
+        releaseHeldButtons(g_activePlayLayer);
+        g_playingReplay = false;
+        g_replayIndex = 0;
+        g_replayStatus = g_replayLoaded ? "REPLAY READY" : "NO REPLAY";
+        if (showMessage) showAlert("FrameHUD", "Replay playback stopped.");
+    }
+
+    void importReplayFile() {
+        file::FilePickOptions options;
+        options.filters.push_back({
+            "Geometry Dash replays",
+            {"*.gdr", "*.gdr2", "*.json"}
+        });
+
+        file::pick(file::PickMode::OpenFile, std::move(options)).listen([](file::PickResult* result) {
+            if (!result || result->isErr()) {
+                showAlert("FrameHUD Import", "The file picker could not open the selected file.");
+                return;
+            }
+
+            auto selected = result->unwrap();
+            if (!selected) return;
+
+            auto bytesResult = file::readBinary(*selected);
+            if (!bytesResult) {
+                showAlert("FrameHUD Import", "Could not read the selected replay file.");
+                return;
+            }
+
+            auto const& bytes = bytesResult.unwrap();
+            framehud::ReplayData loaded;
+            std::string error;
+            const auto view = std::span<uint8_t const>(bytes.data(), bytes.size());
+            if (!framehud::parseReplay(view, loaded, error)) {
+                showAlert("FrameHUD Import Failed", error);
+                return;
+            }
+
+            stopReplayPlayback();
+            g_replay = std::move(loaded);
+            g_replayLoaded = true;
+            g_replayStatus = "REPLAY READY";
+            showAlert(
+                "Replay Imported",
+                fmt::format(
+                    "Format: {}\nInputs: {}\nRecording TPS: {:.2f}\nLast input frame: {}\nLevel: {}\n\nPress PLAY to start playback.",
+                    g_replay.format,
+                    g_replay.inputs.size(),
+                    g_replay.framerate,
+                    g_replay.lastFrame,
+                    g_replay.levelName.empty() ? "Unknown" : g_replay.levelName
+                )
+            );
+        });
+    }
+
+    void showReplayStats() {
+        if (!g_replayLoaded) {
+            showAlert("FrameHUD Replay", "Import a GDR, GDR2, or JSON replay first.");
+            return;
+        }
+
+        std::vector<uint64_t> pressFrames;
+        pressFrames.reserve(g_replay.inputs.size());
+        for (auto const& input : g_replay.inputs) {
+            if (input.down) pressFrames.push_back(input.frame);
+        }
+
+        uint64_t minGap = 0;
+        uint64_t maxGap = 0;
+        double averageGap = 0.0;
+        if (pressFrames.size() > 1) {
+            minGap = UINT64_MAX;
+            uint64_t totalGap = 0;
+            for (size_t i = 1; i < pressFrames.size(); ++i) {
+                const auto gap = pressFrames[i] >= pressFrames[i - 1]
+                    ? pressFrames[i] - pressFrames[i - 1]
+                    : 0;
+                minGap = std::min(minGap, gap);
+                maxGap = std::max(maxGap, gap);
+                totalGap += gap;
+            }
+            averageGap = static_cast<double>(totalGap) / static_cast<double>(pressFrames.size() - 1);
+        }
+
+        const std::string gaps = pressFrames.size() > 1
+            ? fmt::format("Press spacing: min {}F / avg {:.2f}F / max {}F", minGap, averageGap, maxGap)
+            : "Press spacing: not enough press events";
+
+        showAlert(
+            "Replay Analysis",
+            fmt::format(
+                "Format: {}\nTotal input events: {}\nPress events: {}\nRecording TPS: {:.2f}\nDuration to last input: {:.2f}s\n{}\n\nImportant: press spacing is not an early/late frame window. True input windows require controlled replay tests that shift one input at a time and verify survival on the same deterministic level run.",
+                g_replay.format,
+                g_replay.inputs.size(),
+                pressFrames.size(),
+                g_replay.framerate,
+                static_cast<double>(g_replay.lastFrame) / g_replay.framerate,
+                gaps
+            )
+        );
+    }
+
+    void startReplayPlayback() {
+        if (!g_replayLoaded || g_replay.inputs.empty()) {
+            showAlert("FrameHUD Replay", "Import a replay file before pressing PLAY.");
+            return;
+        }
+        if (!g_activePlayLayer) {
+            showAlert("FrameHUD Replay", "Enter a level before starting replay playback.");
+            return;
+        }
+
+        releaseHeldButtons(g_activePlayLayer);
+        g_startingReplay = true;
+        g_activePlayLayer->resetLevel();
+        g_startingReplay = false;
+
+        g_replayIndex = 0;
+        g_heldButtons = {};
+        g_playingReplay = true;
+        g_replayStatus = "PLAYING";
+    }
+
+    void processReplayFrame(PlayLayer* layer) {
+        if (!g_playingReplay || !layer || g_replayIndex >= g_replay.inputs.size()) return;
+
+        // GDR frame numbers start at zero. Convert the source recording TPS to
+        // the currently configured game tick rate, preserving the relative timing.
+        const uint64_t currentFrame = static_cast<uint64_t>(std::max(0, frameAt(layer) - 1));
+        const double scale = static_cast<double>(configuredTPS()) / g_replay.framerate;
+
+        while (g_replayIndex < g_replay.inputs.size()) {
+            auto const& event = g_replay.inputs[g_replayIndex];
+            const auto targetFrame = static_cast<uint64_t>(std::llround(
+                static_cast<double>(event.frame) * scale
+            ));
+            if (targetFrame > currentFrame) break;
+
+            const size_t player = event.player2 ? 1 : 0;
+            const int button = std::clamp<int>(event.button, 1, 3);
+
+            g_injectingReplayInput = true;
+            layer->handleButton(event.down, button, player == 0);
+            g_injectingReplayInput = false;
+
+            g_heldButtons[player][button] = event.down;
+            ++g_replayIndex;
+        }
+
+        if (g_replayIndex >= g_replay.inputs.size()) {
+            releaseHeldButtons(layer);
+            g_playingReplay = false;
+            g_replayStatus = "PLAYBACK COMPLETE";
+        }
+    }
 }
 
 class $modify(FrameHUDPlayLayer, PlayLayer) {
     struct Fields {
         CCLabelBMFont* hud = nullptr;
+        CCMenu* controls = nullptr;
         PlayLayer* owner = nullptr;
 
         ~Fields() {
             if (owner && g_activePlayLayer == owner) {
+                stopReplayPlayback();
                 g_activePlayLayer = nullptr;
                 g_stats = {};
             }
@@ -57,45 +250,80 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
         g_stats = {};
         m_fields->owner = this;
 
-        if (!Mod::get()->getSettingValue<bool>("show-hud")) {
-            return;
+        if (Mod::get()->getSettingValue<bool>("show-hud")) {
+            auto label = CCLabelBMFont::create("FRAME 1\nCLICKS 0   LAST GAP --", "bigFont.fnt");
+            if (label) {
+                label->setScale(0.35f);
+                label->setAnchorPoint({0.f, 1.f});
+                auto winSize = CCDirector::sharedDirector()->getWinSize();
+                label->setPosition({8.f, winSize.height - 8.f});
+                label->setZOrder(1000);
+                label->setID("framehud-live-overlay");
+
+                if (m_uiLayer) m_uiLayer->addChild(label);
+                else this->addChild(label, 1000);
+                m_fields->hud = label;
+            }
         }
 
-        auto label = CCLabelBMFont::create("FRAME 1\nCLICKS 0   LAST GAP --", "bigFont.fnt");
-        if (!label) {
-            log::warn("FrameHUD: could not create HUD label");
-            return;
+        if (Mod::get()->getSettingValue<bool>("show-replay-controls") && m_uiLayer) {
+            auto menu = CCMenu::create();
+            if (menu) {
+                auto winSize = CCDirector::sharedDirector()->getWinSize();
+                menu->setPosition({winSize.width - 44.f, winSize.height - 52.f});
+                menu->setZOrder(1001);
+
+                auto makeItem = [](char const* text, std::function<void()> callback) {
+                    auto label = CCLabelBMFont::create(text, "bigFont.fnt");
+                    if (!label) return static_cast<CCMenuItemSpriteExtra*>(nullptr);
+                    label->setScale(0.34f);
+                    return CCMenuItemExt::createSpriteExtra(label, [callback = std::move(callback)](CCMenuItemSpriteExtra*) {
+                        callback();
+                    });
+                };
+
+                auto importItem = makeItem("IMPORT", [] { importReplayFile(); });
+                auto playItem = makeItem("PLAY", [] {
+                    if (g_playingReplay) stopReplayPlayback(true);
+                    else startReplayPlayback();
+                });
+                auto statsItem = makeItem("STATS", [] { showReplayStats(); });
+
+                if (importItem) {
+                    importItem->setPosition({0.f, 0.f});
+                    menu->addChild(importItem);
+                }
+                if (playItem) {
+                    playItem->setPosition({0.f, -18.f});
+                    menu->addChild(playItem);
+                }
+                if (statsItem) {
+                    statsItem->setPosition({0.f, -36.f});
+                    menu->addChild(statsItem);
+                }
+
+                m_uiLayer->addChild(menu);
+                m_fields->controls = menu;
+            }
         }
-
-        label->setScale(0.35f);
-        label->setAnchorPoint({ 0.f, 1.f });
-        auto winSize = CCDirector::sharedDirector()->getWinSize();
-        label->setPosition({ 8.f, winSize.height - 8.f });
-        label->setZOrder(1000);
-        label->setID("framehud-live-overlay");
-
-        if (m_uiLayer) {
-            m_uiLayer->addChild(label);
-        } else {
-            this->addChild(label, 1000);
-        }
-
-        m_fields->hud = label;
     }
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
 
         if (g_activePlayLayer != this) return;
+
+        if (g_playingReplay) processReplayFrame(this);
+
         auto hud = m_fields->hud;
         if (!hud) return;
 
-        const int frame = frameAt(this);
         const auto text = fmt::format(
-            "FRAME {:06d}\nCLICKS {}   LAST GAP {}",
-            frame,
+            "FRAME {:06d}\nCLICKS {}   LAST GAP {}\n{}",
+            frameAt(this),
             g_stats.clicks,
-            gapText()
+            gapText(),
+            g_replayStatus
         );
         hud->setString(text.c_str());
     }
@@ -103,12 +331,14 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
     void resetLevel() {
         if (g_activePlayLayer == this) {
             g_stats = {};
+            if (!g_startingReplay) stopReplayPlayback();
         }
         PlayLayer::resetLevel();
     }
 
     void onQuit() {
         if (g_activePlayLayer == this) {
+            stopReplayPlayback();
             g_activePlayLayer = nullptr;
             g_stats = {};
         }
@@ -118,13 +348,16 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
 
 class $modify(FrameHUDBaseLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
-        // Let Geometry Dash process the input first, then sample the game time.
+        // Always let Geometry Dash process the input. Injected replay inputs
+        // are excluded from the live click counter to avoid double counting.
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
+
+        if (g_injectingReplayInput) return;
 
         auto playLayer = g_activePlayLayer;
         if (!playLayer) return;
         if (static_cast<GJBaseGameLayer*>(playLayer) != this) return;
-        if (!down) return; // count press edges, not releases
+        if (!down) return;
         if (!m_player1 || m_player1->m_isDead || m_levelEndAnimationStarted) return;
 
         const int frame = frameAt(this);

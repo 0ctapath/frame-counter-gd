@@ -27,6 +27,7 @@ namespace {
     framehud::ReplayData g_replay;
     bool g_replayLoaded = false;
     bool g_playingReplay = false;
+    bool g_finishPending = false;
     bool g_injectingReplayInput = false;
     bool g_startingReplay = false;
     size_t g_replayIndex = 0;
@@ -72,6 +73,7 @@ namespace {
     void stopReplayPlayback(bool showMessage = false) {
         releaseHeldButtons(g_activePlayLayer);
         g_playingReplay = false;
+        g_finishPending = false;
         g_replayIndex = 0;
         g_replayStatus = g_replayLoaded ? "REPLAY READY" : "NO REPLAY";
         if (showMessage) showAlert("FrameHUD", "Replay playback stopped.");
@@ -190,12 +192,28 @@ namespace {
 
         g_replayIndex = 0;
         g_heldButtons = {};
+        g_finishPending = false;
         g_playingReplay = true;
         g_replayStatus = "PLAYING";
     }
 
     void processReplayFrame(PlayLayer* layer, uint64_t currentFrame) {
-        if (!g_playingReplay || !layer || g_replayIndex >= g_replay.inputs.size()) return;
+        if (!g_playingReplay || !layer) return;
+
+        // Give the final queued press/release one command step to be consumed
+        // before clearing any buttons that a file left held.
+        if (g_finishPending) {
+            releaseHeldButtons(layer);
+            g_finishPending = false;
+            g_playingReplay = false;
+            g_replayStatus = "PLAYBACK COMPLETE";
+            return;
+        }
+
+        if (!layer->m_player1 || layer->m_player1->m_isDead || layer->m_levelEndAnimationStarted) {
+            stopReplayPlayback();
+            return;
+        }
 
         // GD's command-progress counter advances on simulation steps. GDR uses
         // frame numbers from zero, so convert the source TPS into the counter's
@@ -221,9 +239,8 @@ namespace {
         }
 
         if (g_replayIndex >= g_replay.inputs.size()) {
-            releaseHeldButtons(layer);
-            g_playingReplay = false;
-            g_replayStatus = "PLAYBACK COMPLETE";
+            g_finishPending = true;
+            g_replayStatus = "FINISHING";
         }
     }
 }

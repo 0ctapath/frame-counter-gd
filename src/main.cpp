@@ -1,6 +1,7 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/PauseLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
 
 #include <algorithm>
@@ -253,7 +254,6 @@ namespace {
 class $modify(FrameHUDPlayLayer, PlayLayer) {
     struct Fields {
         CCLabelBMFont* hud = nullptr;
-        CCMenu* controls = nullptr;
         PlayLayer* owner = nullptr;
 
         ~Fields() {
@@ -288,51 +288,6 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
             }
         }
 
-        if (Mod::get()->getSettingValue<bool>("show-replay-controls") && m_uiLayer) {
-            auto menu = CCMenu::create();
-            if (menu) {
-                auto winSize = CCDirector::sharedDirector()->getWinSize();
-
-                // Give the replay menu priority over the game's regular HUD menus,
-                // and use visible button sprites with larger touch targets.
-                menu->setTouchPriority(-200);
-                menu->setPosition({winSize.width - 66.f, winSize.height - 62.f});
-                menu->setZOrder(1001);
-
-                auto importSprite = ButtonSprite::create("IMPORT", "goldFont.fnt", "GJ_button_01.png", 0.5f);
-                auto playSprite = ButtonSprite::create("PLAY", "goldFont.fnt", "GJ_button_01.png", 0.5f);
-                auto statsSprite = ButtonSprite::create("STATS", "goldFont.fnt", "GJ_button_01.png", 0.5f);
-
-                auto importItem = importSprite ? CCMenuItemExt::createSpriteExtra(
-                    importSprite, [](CCMenuItemSpriteExtra*) { importReplayFile(); }
-                ) : nullptr;
-                auto playItem = playSprite ? CCMenuItemExt::createSpriteExtra(
-                    playSprite, [](CCMenuItemSpriteExtra*) {
-                        if (g_playingReplay) stopReplayPlayback(true);
-                        else startReplayPlayback();
-                    }
-                ) : nullptr;
-                auto statsItem = statsSprite ? CCMenuItemExt::createSpriteExtra(
-                    statsSprite, [](CCMenuItemSpriteExtra*) { showReplayStats(); }
-                ) : nullptr;
-
-                if (importItem) {
-                    importItem->setPosition({0.f, 0.f});
-                    menu->addChild(importItem);
-                }
-                if (playItem) {
-                    playItem->setPosition({0.f, -34.f});
-                    menu->addChild(playItem);
-                }
-                if (statsItem) {
-                    statsItem->setPosition({0.f, -68.f});
-                    menu->addChild(statsItem);
-                }
-
-                m_uiLayer->addChild(menu);
-                m_fields->controls = menu;
-            }
-        }
     }
 
     void postUpdate(float dt) {
@@ -368,6 +323,76 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
             g_stats = {};
         }
         PlayLayer::onQuit();
+    }
+};
+
+
+class $modify(FrameHUDPauseLayer, PauseLayer) {
+    void customSetup() {
+        PauseLayer::customSetup();
+
+        if (!Mod::get()->getSettingValue<bool>("show-replay-controls")) return;
+
+        // Replay actions live on the pause screen, not over the active level.
+        auto menu = CCMenu::create();
+        if (!menu) return;
+
+        auto winSize = CCDirector::sharedDirector()->getWinSize();
+        menu->setPosition({winSize.width / 2.f, 34.f});
+        menu->setZOrder(1002);
+        menu->setID("framehud-replay-controls");
+
+        auto importSprite = ButtonSprite::create("IMPORT", "goldFont.fnt", "GJ_button_01.png", 0.55f);
+        auto playSprite = ButtonSprite::create(
+            g_playingReplay ? "STOP" : "PLAY",
+            "goldFont.fnt",
+            g_playingReplay ? "GJ_button_06.png" : "GJ_button_01.png",
+            0.55f
+        );
+        auto statsSprite = ButtonSprite::create("STATS", "goldFont.fnt", "GJ_button_01.png", 0.55f);
+
+        if (importSprite) importSprite->setScale(0.5f);
+        if (playSprite) playSprite->setScale(0.5f);
+        if (statsSprite) statsSprite->setScale(0.5f);
+
+        auto importItem = importSprite ? CCMenuItemExt::createSpriteExtra(
+            importSprite, [](CCMenuItemSpriteExtra*) { importReplayFile(); }
+        ) : nullptr;
+        auto playItem = playSprite ? CCMenuItemExt::createSpriteExtra(
+            playSprite, [this](CCMenuItemSpriteExtra*) {
+                if (g_playingReplay) {
+                    stopReplayPlayback(true);
+                    return;
+                }
+
+                if (!g_replayLoaded || g_replay.inputs.empty()) {
+                    startReplayPlayback();
+                    return;
+                }
+
+                // Close the pause layer first, then restart the level and begin playback.
+                this->onResume(nullptr);
+                startReplayPlayback();
+            }
+        ) : nullptr;
+        auto statsItem = statsSprite ? CCMenuItemExt::createSpriteExtra(
+            statsSprite, [](CCMenuItemSpriteExtra*) { showReplayStats(); }
+        ) : nullptr;
+
+        if (importItem) {
+            importItem->setPosition({-112.f, 0.f});
+            menu->addChild(importItem);
+        }
+        if (playItem) {
+            playItem->setPosition({0.f, 0.f});
+            menu->addChild(playItem);
+        }
+        if (statsItem) {
+            statsItem->setPosition({112.f, 0.f});
+            menu->addChild(statsItem);
+        }
+
+        this->addChild(menu, 1002);
     }
 };
 

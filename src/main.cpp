@@ -571,7 +571,7 @@ namespace {
         auto const& target = g_windowInputs[targetIndex];
         int limit = std::min<int>(
             configuredWindowScanRadius(),
-            static_cast<int>(std::min<uint64_t>(target.frame, INT_MAX))
+            static_cast<int>(std::min<uint64_t>(target.frame, static_cast<uint64_t>(std::numeric_limits<int>::max())))
         );
 
         for (size_t i = targetIndex; i-- > 0;) {
@@ -766,7 +766,7 @@ namespace {
 
         if (!restoredCheckpoint) {
             resetWindowReplayToSpawn(layer);
-            g_windowCandidateFallbackUsed = g_windowHasChosenCheckpoint;
+            g_windowCandidateFallbackUsed = true;
         } else {
             g_windowCandidateFallbackUsed = false;
         }
@@ -995,8 +995,7 @@ namespace {
     void afterWindowTick(PlayLayer* layer) {
         if (!g_analyzingWindows || !layer || !g_playingReplay) return;
 
-        const double frameNow = windowReplayFrameNow(layer);
-        g_windowCurrentFrameFloat = frameNow;
+        const double frameNow = g_windowCurrentFrameFloat;
         const auto roundedFrame = static_cast<uint64_t>(std::max<long long>(0, std::llround(frameNow)));
         const bool onWholeFrame = std::fabs(frameNow - static_cast<double>(roundedFrame)) < 0.001;
 

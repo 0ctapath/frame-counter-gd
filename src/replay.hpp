@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -160,11 +161,12 @@ namespace framehud {
                 }
 
                 if (row.size() > 1) event.button = jsonButton(row[1]);
-                if (row.size() > 2) {
+                if (row.size() == 3) {
+                    auto downFlag = row[2].asBool();
+                    if (downFlag) event.down = downFlag.unwrap();
+                } else if (row.size() > 3) {
                     auto playerFlag = row[2].asBool();
                     if (playerFlag) event.player2 = playerFlag.unwrap();
-                }
-                if (row.size() > 3) {
                     auto downFlag = row[3].asBool();
                     if (downFlag) event.down = downFlag.unwrap();
                 }
@@ -331,6 +333,7 @@ namespace framehud {
         output.levelName = std::move(levelName);
         output.levelID = static_cast<uint32_t>(std::min<uint64_t>(levelID, UINT32_MAX));
         output.inputs.reserve(static_cast<size_t>(inputCount));
+        uint64_t playerFrames[2] = {0, 0};
 
         for (uint64_t index = 0; index < inputCount; ++index) {
             uint64_t packed = 0;
@@ -346,7 +349,6 @@ namespace framehud {
                 : 1;
             const uint64_t delta = output.platformer ? (packed >> 3) : (packed >> 1);
 
-            static uint64_t playerFrames[2] = {0, 0};
             const size_t playerIndex = player2 ? 1 : 0;
             playerFrames[playerIndex] += delta;
 

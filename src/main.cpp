@@ -399,6 +399,11 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
 
         if (g_activePlayLayer != this) return;
 
+        if (g_windowRestartPending) {
+            g_windowRestartPending = false;
+            advanceFrameWindowAnalysis(this);
+        }
+
         auto hud = m_fields->hud;
         if (!hud) return;
 
@@ -415,7 +420,10 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
     void resetLevel() {
         if (g_activePlayLayer == this) {
             g_stats = {};
-            if (!g_startingReplay) stopReplayPlayback();
+            if (!g_startingReplay) {
+                if (g_analyzingWindows) finishFrameWindowCandidate(this, false);
+                else stopReplayPlayback();
+            }
         }
         PlayLayer::resetLevel();
     }
@@ -453,17 +461,28 @@ class $modify(FrameHUDPauseLayer, PauseLayer) {
             g_playingReplay ? "GJ_button_06.png" : "GJ_button_01.png",
             0.55f
         );
+        auto windowsSprite = ButtonSprite::create(
+            g_analyzingWindows ? "CANCEL" : "WINDOWS",
+            "goldFont.fnt",
+            g_analyzingWindows ? "GJ_button_06.png" : "GJ_button_01.png",
+            0.48f
+        );
         auto statsSprite = ButtonSprite::create("STATS", "goldFont.fnt", "GJ_button_01.png", 0.55f);
 
-        if (importSprite) importSprite->setScale(0.5f);
-        if (playSprite) playSprite->setScale(0.5f);
-        if (statsSprite) statsSprite->setScale(0.5f);
+        if (importSprite) importSprite->setScale(0.46f);
+        if (playSprite) playSprite->setScale(0.46f);
+        if (windowsSprite) windowsSprite->setScale(0.46f);
+        if (statsSprite) statsSprite->setScale(0.46f);
 
         auto importItem = importSprite ? CCMenuItemExt::createSpriteExtra(
             importSprite, [](CCMenuItemSpriteExtra*) { importReplayFile(); }
         ) : nullptr;
         auto playItem = playSprite ? CCMenuItemExt::createSpriteExtra(
             playSprite, [this](CCMenuItemSpriteExtra*) {
+                if (g_analyzingWindows) {
+                    cancelFrameWindowAnalysis();
+                    return;
+                }
                 if (g_playingReplay) {
                     stopReplayPlayback(true);
                     return;
@@ -479,20 +498,34 @@ class $modify(FrameHUDPauseLayer, PauseLayer) {
                 startReplayPlayback();
             }
         ) : nullptr;
+        auto windowsItem = windowsSprite ? CCMenuItemExt::createSpriteExtra(
+            windowsSprite, [this](CCMenuItemSpriteExtra*) {
+                if (g_analyzingWindows) {
+                    cancelFrameWindowAnalysis();
+                    return;
+                }
+                this->onResume(nullptr);
+                startFrameWindowAnalysis();
+            }
+        ) : nullptr;
         auto statsItem = statsSprite ? CCMenuItemExt::createSpriteExtra(
             statsSprite, [](CCMenuItemSpriteExtra*) { showReplayStats(); }
         ) : nullptr;
 
         if (importItem) {
-            importItem->setPosition({-112.f, 0.f});
+            importItem->setPosition({-165.f, 0.f});
             menu->addChild(importItem);
         }
         if (playItem) {
-            playItem->setPosition({0.f, 0.f});
+            playItem->setPosition({-55.f, 0.f});
             menu->addChild(playItem);
         }
+        if (windowsItem) {
+            windowsItem->setPosition({55.f, 0.f});
+            menu->addChild(windowsItem);
+        }
         if (statsItem) {
-            statsItem->setPosition({112.f, 0.f});
+            statsItem->setPosition({165.f, 0.f});
             menu->addChild(statsItem);
         }
 

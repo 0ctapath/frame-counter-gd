@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <chrono>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -274,7 +275,7 @@ namespace {
         showAlert(
             "Replay Analysis",
             fmt::format(
-                "Format: {}\nTotal input events: {}\nPress events: {}\nRecording TPS: {:.2f}\nReplay duration: {:.2f}s\nLast input frame: {}\n{}\n\nThe WINDOWS control performs adaptive survivability tests: it checks the original timing first, then expands earlier and later until the first failed attempt on each side. It validates through the next three input events at 240 TPS.",
+                "Format: {}\nTotal input events: {}\nPress events: {}\nRecording TPS: {:.2f}\nReplay duration: {:.2f}s\nLast input frame: {}\n{}\n\nThe WINDOWS control replays the macro once, then tests each input from a verified checkpoint. It measures survival until the next input for that player.",
                 g_replay.format,
                 g_replay.inputs.size(),
                 pressFrames.size(),
@@ -907,8 +908,7 @@ namespace {
                 return;
             }
 
-            if (g_windowEarlyMax > 0) startWindowSide(layer, -1);
-            else finishWindowSide(layer);
+            startWindowSide(layer, -1);
             return;
         }
 
@@ -1100,11 +1100,116 @@ namespace {
         clearWindowCheckpoints(layer);
         g_replayStatus = "WINDOW ANALYSIS CANCELLED";
     }
+    void startFrameWindowAnalysis() {
+        if (!g_replayLoaded || g_replay.inputs.empty()) {
+            showAlert("Frame Window Counter", "Import a GDR, GDR2, or JSON replay first.");
+            return;
+        }
+        if (!g_activePlayLayer) {
+            showAlert("Frame Window Counter", "Enter a level before starting frame-window analysis.");
+            return;
+        }
+        if (std::abs(g_replay.framerate - 240.0) > 0.01) {
+            showAlert(
+                "Frame Window Counter",
+                fmt::format(
+                    "This analyzer currently requires a 240 TPS replay. The selected file is {:.2f} TPS.",
+                    g_replay.framerate
+                )
+            );
+            return;
+        }
+
+        auto layer = g_activePlayLayer;
+        stopReplayPlayback();
+
+        const bool hasSelectedStartPos = layer->m_startPosObject && !g_replay.platformer;
+        const uint64_t selectedStartOffset = calculateReplayStartOffset(layer);
+        const uint64_t replayDurationFrames = std::max(
+            g_replay.durationFrames, g_replay.lastFrame
+        );
+        const uint64_t tolerance = std::max<uint64_t>(
+            1, static_cast<uint64_t>(std::llround(g_replay.framerate * 0.25))
+        );
+        const bool replayUsesLocalTimeline =
+            hasSelectedStartPos &&
+            selectedStartOffset > replayDurationFrames &&
+            selectedStartOffset - replayDurationFrames > tolerance;
+        const bool fullLevelTimeline = hasSelectedStartPos && !replayUsesLocalTimeline;
+
+        g_windowInputs.clear();
+        g_windowInitialHeld = {};
+        const bool twoPlayerLevel =
+            layer->m_levelSettings && layer->m_levelSettings->m_twoPlayerMode;
+
+        for (auto const& input : g_replay.inputs) {
+            if (fullLevelTimeline && input.frame < selectedStartOffset) {
+                const size_t player = input.player2 && twoPlayerLevel ? 1 : 0;
+                const int button = std::clamp<int>(input.button, 1, 3);
+                g_windowInitialHeld[player][button] = input.down;
+                continue;
+            }
+
+            auto local = input;
+            if (fullLevelTimeline) local.frame -= selectedStartOffset;
+            g_windowInputs.push_back(local);
+        }
+
+        if (g_windowInputs.empty()) {
+            showAlert(
+                "Frame Window Counter",
+                "There are no macro inputs at or after the selected StartPos."
+            );
+            return;
+        }
+
+        const uint64_t localDuration = fullLevelTimeline
+            ? (replayDurationFrames > selectedStartOffset
+                ? replayDurationFrames - selectedStartOffset
+                : 0)
+            : replayDurationFrames;
+        g_windowReferenceEndFrame = std::max(
+            localDuration, g_windowInputs.back().frame
+        ) + FRAME_WINDOW_VALIDATION_TAIL;
+
+        g_windowTargets.clear();
+        g_windowTargets.reserve(g_windowInputs.size());
+        for (size_t i = 0; i < g_windowInputs.size(); ++i) {
+            g_windowTargets.push_back(i);
+        }
+
+        // Practice mode builds the game's dynamic-object save lists. The scan
+        // then runs in normal mode while retaining access to checkpoint saves.
+        if (layer->m_dynamicSaveObjects.empty() &&
+            layer->m_activeSaveObjects1.empty() &&
+            layer->m_activeSaveObjects2.empty()) {
+            g_startingReplay = true;
+            layer->togglePracticeMode(true);
+            g_startingReplay = false;
+            layer->m_isPracticeMode = false;
+        }
+
+        clearWindowCheckpoints(layer);
+        g_windowReferenceSamples.clear();
+        g_windowResults.clear();
+        g_windowTargetCursor = 0;
+        g_windowCheckpointFailures = 0;
+        g_windowFailureReason.clear();
+        g_windowHasChosenCheckpoint = false;
+        g_windowRestartPending = false;
+        g_windowCandidateOffset = 0;
+        g_windowSearchSide = 0;
+        g_windowReferencePass = true;
+        g_windowCandidateFallbackUsed = false;
+        g_analyzingWindows = true;
+        g_windowScanPhase = WindowScanPhase::Reference;
+
+        beginFrameWindowReferencePass(layer);
+    }
+
     void processReplayFrame(PlayLayer* layer) {
         if (!g_playingReplay || !layer) return;
 
-        // Keep the final button state active through the replay's recorded
-        // duration. Only release held buttons after that tail has elapsed.
         if (g_finishPending) {
             releaseHeldButtons(layer);
             g_finishPending = false;
@@ -1113,47 +1218,32 @@ namespace {
             return;
         }
 
-        if (g_analyzingWindows) {
-            // During reset cleanup, keep scheduling inputs but ignore stale
-            // player/death state until the new attempt has settled.
-            if (layer->m_tickIndex >= g_windowDeathIgnoreUntilTick) {
-                if (!layer->m_player1 || layer->m_player1->m_isDead) {
-                    finishFrameWindowCandidate(layer, false);
-                    return;
-                }
-                if (layer->m_levelEndAnimationStarted) {
-                    finishFrameWindowCandidate(layer, true);
-                    return;
-                }
-            }
-        } else if (!layer->m_player1 || layer->m_player1->m_isDead || layer->m_levelEndAnimationStarted) {
+        if (!g_analyzingWindows &&
+            (!layer->m_player1 || layer->m_player1->m_isDead ||
+             layer->m_levelEndAnimationStarted)) {
             stopReplayPlayback();
             return;
         }
 
-        // Use GD's integer simulation tick counter, not elapsed floating-point
-        // level time. In GD 2.2091, m_tickIndex advances by 2 raw units per
-        // normal 240 TPS physics frame (and by 1 for a half-step). Convert
-        // those raw ticks into the replay's own TPS frame units.
-        //
-        // This function is called BEFORE the original processCommands, so the
-        // injected input is present when GD consumes the current command step.
-        const int64_t ticksSinceSpawn = std::max<int64_t>(
-            0,
-            static_cast<int64_t>(layer->m_tickIndex) -
-                static_cast<int64_t>(g_replayStartTickBase)
-        );
-        const double elapsedReplayFrames =
-            static_cast<double>(ticksSinceSpawn) * (g_replay.framerate / 480.0);
-        const double replayFrameNow =
-            static_cast<double>(g_replayStartOffset) + elapsedReplayFrames;
+        // Input injection uses the already-tested pre-processCommands hook.
+        // During analysis the exact same 240 TPS schedule is replayed by the
+        // fixed-tick batch driver below.
+        const double replayFrameNow = windowReplayFrameNow(layer);
+        if (g_analyzingWindows) {
+            g_windowCurrentFrameFloat = replayFrameNow;
+            g_windowLastProcessedFrame = static_cast<uint64_t>(
+                std::max<long long>(0, std::llround(replayFrameNow))
+            );
+            if (g_windowScanPhase == WindowScanPhase::Candidate &&
+                replayFrameNow >= static_cast<double>(g_windowShiftedFrame)) {
+                g_windowCandidateReachedShift = true;
+            }
+        }
 
         while (g_replayIndex < g_playbackInputs.size()) {
             auto const& event = g_playbackInputs[g_replayIndex];
             if (static_cast<double>(event.frame) > replayFrameNow) break;
 
-            // Some levels report a false P2 flag even in solo play. Only
-            // route player-2 events to P2 when the level is configured for 2P.
             const bool twoPlayerLevel =
                 layer->m_levelSettings && layer->m_levelSettings->m_twoPlayerMode;
             const bool isPlayer2 = event.player2 && twoPlayerLevel;
@@ -1168,12 +1258,7 @@ namespace {
             ++g_replayIndex;
         }
 
-        if (g_analyzingWindows) {
-            if (replayFrameNow >= static_cast<double>(g_windowCandidateEndFrame)) {
-                finishFrameWindowCandidate(layer, true);
-            }
-            return;
-        }
+        if (g_analyzingWindows) return;
 
         const uint64_t replayDurationFrames = std::max(
             g_replay.durationFrames, g_replay.lastFrame
@@ -1184,6 +1269,7 @@ namespace {
             g_replayStatus = "FINISHING";
         }
     }
+
 }
 
 class $modify(FrameHUDPlayLayer, PlayLayer) {

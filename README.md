@@ -13,10 +13,10 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 - Schedules replay events using GD's integer simulation tick counter at the recording TPS (the HUD TPS setting does not affect playback).
 - Supports classic-mode editor StartPos playback by calculating the StartPos time offset, anchoring to the spawn tick, seeking past earlier events, and restoring buttons held at the spawn point.
 - Measures per-input frame windows at 240 TPS using an adaptive scan: it tests the original timing first, then expands earlier and later one frame at a time, stopping in a direction after its first failed attempt. Each attempt replays the imported click pattern and checks survival through the next three input events.
-- Temporarily speeds up the game's scheduler while WINDOWS is running (default 2x, configurable from 1x to 4x in Geode settings), then restores the previous speed when analysis finishes or is cancelled.
+- Runs the replay at normal game speed to keep the 240 TPS replay clock aligned with the game simulation. The scan radius is configurable from 1 to 6 frames per direction; it defaults to ±2 for a faster first pass.
 - Displays a frame-window histogram for all tested presses and releases, including an average measured window and inputs whose original timing did not pass validation.
 
-**Important:** `STATS` reports press-event spacing; use `WINDOWS` for survivability-based timing-window estimates. Each result tests one event at a time, keeps every other event unchanged, and validates through the next three input events. It is an empirical estimate, not a proof of the complete collision window.
+**Important:** `STATS` reports press-event spacing; use `WINDOWS` for survivability-based timing-window estimates. Each result tests one event at a time, keeps every other event unchanged, and validates survival through the next three input events only. It reports total early-plus-late leeway: 0F means the exact original timing was the only tested timing that survived. This is a local estimate, not a guarantee that the altered macro survives to the end of the level.
 
 ## Supported replay data
 
@@ -47,7 +47,7 @@ Compact array events may be `[frame, button, down]` or `[frame, button, player2,
 4. Check that the selected replay belongs to the level currently open.
 5. Select **PLAY**. FrameHUD closes the pause menu, restarts at the currently selected editor StartPos (if any), aligns the replay to that position, and begins injecting the remaining inputs.
 6. Pause again and select **STOP** to stop playback, or **STATS** to see event counts and press spacing.
-7. Select **WINDOWS** to run the frame-window counter. It tests each recorded press and release at the original timing first, then checks earlier and later offsets up to 6 frames away. It stops checking a direction after the first failed attempt, which makes the scan faster while still measuring the continuous window around the original timing. WINDOWS also uses the **Window Analysis Speed** setting (default 2x, adjustable from 1x to 4x) to speed up the level only during the scan. The previous speed is restored when the scan ends or is cancelled. If higher speed causes replay divergence, lower the setting to 1x. The level is restarted for each attempt; select **CANCEL** from the pause menu to stop the analysis.
+7. Select **WINDOWS** to run the frame-window counter. It tests each recorded press and release at the original timing first, then checks earlier and later offsets up to the configured scan radius. The default radius is ±2 frames; increase **Window Scan Radius** to ±6 for a wider but slower scan. It stops checking a direction after the first failed attempt. Each attempt restarts the level and runs at normal speed to keep replay timing reliable; select **CANCEL** from the pause menu to stop the analysis.
 
 Use playback only with a replay made for the same level and compatible game conditions. FrameHUD does not currently validate the level ID/name against the open level, reproduce random seeds, or correct physics differences. Nondeterministic triggers, physics bypass differences, and version mismatches can make playback diverge.
 
@@ -96,12 +96,12 @@ Remove-Item -Recurse -Force .\build -ErrorAction SilentlyContinue
 geode build --ninja
 ```
 
-A successful build should produce a `.geode` package in the build output folder. The v0.4.1 adaptive frame-window build still needs a local Windows build and in-game validation.
+A successful build should produce a `.geode` package in the build output folder. The v0.4.2 normal-speed, configurable-radius build still needs a local Windows build and in-game validation.
 
 ## Current limitations / next milestone
 
 - **Not yet build-verified:** the feature branch needs a Windows build with Geode SDK 6.1.0 and in-game validation before it should replace the working v0.1.3 build.
-- **Window estimates are empirical:** the counter changes one input at a time and checks survival through the next three events. It reports the continuous passing interval found around the original timing, not a proof of every possible collision window.
+- **Window estimates are local and empirical:** the counter changes one input at a time and checks survival through the next three events only. It does not prove that the rest of the full macro still survives. Results use total early-plus-late leeway, where 0F means no tested adjustment passed.
 - Replay playback and frame-window input injection still need in-game testing, especially with pause, death, dual mode, and platformer mode. Classic-mode StartPos alignment uses the replay frame rate and the game's time-for-position calculation; platformer StartPos offsets are not implemented.
 - Level name/ID and RNG seed are parsed but are not yet checked/restored against the current level.
 - Bot-specific extension fields are skipped, not interpreted.

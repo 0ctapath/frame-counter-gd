@@ -47,6 +47,7 @@ namespace {
 
     constexpr int FRAME_WINDOW_MAX_SCAN_RADIUS = 6;
     constexpr int FRAME_WINDOW_VALIDATION_TAIL = 2;
+    constexpr int FRAME_WINDOW_FINAL_TAIL = 16;
 
     int configuredWindowScanRadius() {
         const auto value = Mod::get()->getSettingValue<int64_t>("window-scan-radius");
@@ -1285,7 +1286,7 @@ namespace {
             : replayDurationFrames;
         g_windowReferenceEndFrame = std::max(
             localDuration, g_windowInputs.back().frame
-        ) + FRAME_WINDOW_VALIDATION_TAIL;
+        ) + FRAME_WINDOW_FINAL_TAIL;
 
         g_windowTargets.clear();
         g_windowTargets.reserve(g_windowInputs.size());

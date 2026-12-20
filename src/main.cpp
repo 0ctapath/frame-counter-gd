@@ -3,10 +3,12 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
+#include <Geode/binding/CheckpointObject.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <string>
 #include <utility>
 
@@ -43,39 +45,88 @@ namespace {
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
 
     constexpr int FRAME_WINDOW_MAX_SCAN_RADIUS = 6;
+    constexpr int FRAME_WINDOW_CHECKPOINT_INTERVAL = 30;
+    constexpr int FRAME_WINDOW_VALIDATION_TAIL = 2;
+
     int configuredWindowScanRadius() {
         const auto value = Mod::get()->getSettingValue<int64_t>("window-scan-radius");
         return static_cast<int>(std::clamp<int64_t>(value, 1, FRAME_WINDOW_MAX_SCAN_RADIUS));
     }
-    constexpr int FRAME_WINDOW_VALIDATION_EVENTS = 3;
-    constexpr uint64_t FRAME_WINDOW_VALIDATION_TAIL = 16;
-    constexpr int RESET_SETTLE_TICKS = 32;
 
     struct FrameWindowResult {
         size_t eventIndex = 0;
         uint64_t recordedFrame = 0;
         bool down = true;
-        int width = 0;
+        int width = 0;                 // total valid timing positions
         int earlyFrames = 0;
         int lateFrames = 0;
         bool baselineValid = false;
+        bool cappedEarly = false;
+        bool cappedLate = false;
     };
 
+    struct WindowSample {
+        float x1 = 0.f;
+        float y1 = 0.f;
+        double yVelocity1 = 0.0;
+        float x2 = 0.f;
+        float y2 = 0.f;
+        double yVelocity2 = 0.0;
+        bool dual = false;
+        bool valid = false;
+    };
+
+    struct WindowCheckpoint {
+        CheckpointObject* object = nullptr;
+        uint64_t frame = 0;
+        WindowSample sample;
+        bool valid = true;
+    };
+
+    enum class WindowScanPhase { Idle, Reference, Candidate };
+
     std::vector<framehud::ReplayEvent> g_playbackInputs;
+    std::vector<framehud::ReplayEvent> g_windowInputs;
+    std::vector<WindowCheckpoint> g_windowCheckpoints;
+    std::vector<WindowSample> g_windowReferenceSamples;
+    std::array<std::array<bool, 4>, 2> g_windowInitialHeld{};
+
     bool g_analyzingWindows = false;
     bool g_windowRestartPending = false;
+    bool g_windowBatchTick = false;
+    bool g_windowReferencePass = false;
+    bool g_windowCandidateFromCheckpoint = false;
+    bool g_windowCandidateFallbackUsed = false;
+    bool g_windowCandidateReachedShift = false;
+    bool g_windowCandidateSuccess = false;
+    bool g_windowReferenceComplete = false;
+    WindowScanPhase g_windowScanPhase = WindowScanPhase::Idle;
+
     size_t g_windowTargetCursor = 0;
+    size_t g_windowChosenCheckpoint = 0;
+    bool g_windowHasChosenCheckpoint = false;
     std::vector<size_t> g_windowTargets;
-    std::vector<int> g_windowValidOffsets;
     std::vector<FrameWindowResult> g_windowResults;
+
     int g_windowCandidateOffset = 0;
-    bool g_windowLastCandidateSuccess = false;
-    bool g_windowNegativeActive = true;
-    bool g_windowPositiveActive = true;
-    int g_windowNextDistance = 1;
-    bool g_windowTryNegativeNext = true;
+    int g_windowSearchSide = 0;        // -1 early, +1 late, 0 baseline
+    int g_windowSearchMax = 0;
+    int g_windowLastGood = 0;
+    int g_windowFirstBad = -1;
+    int g_windowProbe = 0;
+    int g_windowEarlyMax = 0;
+    int g_windowLateMax = 0;
+
     uint64_t g_windowCandidateEndFrame = 0;
-    int g_windowDeathIgnoreUntilTick = 0;
+    uint64_t g_windowShiftedFrame = 0;
+    uint64_t g_windowReferenceEndFrame = 0;
+    uint64_t g_windowNextCheckpointFrame = 0;
+    uint64_t g_windowLastProcessedFrame = 0;
+    double g_windowCurrentFrameFloat = 0.0;
+    int g_windowCandidateStartTick = 0;
+    uint64_t g_windowCandidateStartFrame = 0;
+    int g_windowCheckpointFailures = 0;
+    std::string g_windowFailureReason;
 
     std::string g_replayStatus = "NO REPLAY";
 

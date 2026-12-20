@@ -494,6 +494,8 @@ namespace {
         if (!layer) return;
 
         releaseHeldButtons(layer);
+        if (layer->m_player1) layer->m_player1->releaseAllButtons();
+        if (layer->m_player2) layer->m_player2->releaseAllButtons();
         g_heldButtons = windowHeldStateAt(frame);
         g_injectingReplayInput = true;
         for (size_t player = 0; player < g_heldButtons.size(); ++player) {
@@ -544,6 +546,8 @@ namespace {
         g_replayStartOffset = 0;
         g_replaySkipBeforeFrame = 0;
         g_replayIndex = 0;
+        if (layer->m_player1) layer->m_player1->releaseAllButtons();
+        if (layer->m_player2) layer->m_player2->releaseAllButtons();
         g_heldButtons = g_windowInitialHeld;
 
         g_injectingReplayInput = true;
@@ -813,10 +817,28 @@ namespace {
         g_windowChosenCheckpoint = 0;
         for (size_t i = 0; i < g_windowCheckpoints.size(); ++i) {
             auto const& checkpoint = g_windowCheckpoints[i];
-            if (checkpoint.valid && checkpoint.frame <= earliestTestFrame) {
+            if (checkpoint.valid && checkpoint.object &&
+                checkpoint.frame <= earliestTestFrame) {
                 g_windowHasChosenCheckpoint = true;
                 g_windowChosenCheckpoint = i;
             }
+        }
+
+        // Inputs are processed in chronological order. Once a later checkpoint
+        // is selected, older ones can no longer be used by future targets.
+        if (g_windowHasChosenCheckpoint && g_windowChosenCheckpoint > 0) {
+            for (size_t i = 0; i < g_windowChosenCheckpoint; ++i) {
+                auto& old = g_windowCheckpoints[i];
+                if (!old.object) continue;
+                if (layer->m_currentCheckpoint == old.object) layer->m_currentCheckpoint = nullptr;
+                old.object->release();
+                old.object = nullptr;
+            }
+            g_windowCheckpoints.erase(
+                g_windowCheckpoints.begin(),
+                g_windowCheckpoints.begin() + static_cast<std::ptrdiff_t>(g_windowChosenCheckpoint)
+            );
+            g_windowChosenCheckpoint = 0;
         }
 
         beginFrameWindowCandidate(layer);

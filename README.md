@@ -14,7 +14,7 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 - Supports classic-mode editor StartPos playback by calculating the StartPos time offset, anchoring to the spawn tick, seeking past earlier events, and restoring buttons held at the spawn point.
 - Measures per-input frame windows at 240 TPS using an adaptive scan: it tests the original timing first, then expands earlier and later one frame at a time, stopping in a direction after its first failed attempt. Each attempt replays the imported click pattern and checks survival through the next three input events.
 - Runs the replay at normal game speed to keep the 240 TPS replay clock aligned with the game simulation. The scan radius is configurable from 1 to 6 frames per direction; it defaults to ±2 for a faster first pass.
-- Displays a frame-window histogram for all tested presses and releases, including an average measured window and inputs whose original timing did not pass validation.
+- Displays a compact histogram for all tested presses and releases, including average early-plus-late timing leeway and inputs whose original timing did not pass validation.
 
 **Important:** `STATS` reports press-event spacing; use `WINDOWS` for survivability-based timing-window estimates. Each result tests one event at a time, keeps every other event unchanged, and validates survival through the next three input events only. It reports total early-plus-late leeway: 0F means the exact original timing was the only tested timing that survived. This is a local estimate, not a guarantee that the altered macro survives to the end of the level.
 

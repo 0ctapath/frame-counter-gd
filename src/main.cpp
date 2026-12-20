@@ -402,6 +402,7 @@ namespace {
         sample.y1 = p1->m_position.y;
         sample.yVelocity1 = p1->m_yVelocity;
         sample.dual = layer->m_gameState.m_isDualMode;
+        if (sample.dual && !layer->m_player2) return WindowSample{};
 
         if (sample.dual && layer->m_player2) {
             sample.x2 = layer->m_player2->m_position.x;

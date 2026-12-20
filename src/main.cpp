@@ -227,11 +227,16 @@ namespace {
             ));
             if (targetFrame >= currentFrame) break;
 
-            const size_t player = event.player2 ? 1 : 0;
+            // Some levels report a false P2 flag even in solo play. Only
+            // route player-2 events to P2 when the level is configured for 2P.
+            const bool twoPlayerLevel =
+                layer->m_levelSettings && layer->m_levelSettings->m_twoPlayerMode;
+            const bool isPlayer2 = event.player2 && twoPlayerLevel;
+            const size_t player = isPlayer2 ? 1 : 0;
             const int button = std::clamp<int>(event.button, 1, 3);
 
             g_injectingReplayInput = true;
-            layer->handleButton(event.down, button, player == 0);
+            layer->handleButton(event.down, button, !isPlayer2);
             g_injectingReplayInput = false;
 
             g_heldButtons[player][button] = event.down;

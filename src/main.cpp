@@ -292,27 +292,28 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
             auto menu = CCMenu::create();
             if (menu) {
                 auto winSize = CCDirector::sharedDirector()->getWinSize();
-                menu->setPosition({winSize.width - 44.f, winSize.height - 52.f});
+
+                // Give the replay menu priority over the game's regular HUD menus,
+                // and use visible button sprites with larger touch targets.
+                menu->setTouchPriority(-200);
+                menu->setPosition({winSize.width - 66.f, winSize.height - 62.f});
                 menu->setZOrder(1001);
 
-                auto importLabel = CCLabelBMFont::create("IMPORT", "bigFont.fnt");
-                auto playLabel = CCLabelBMFont::create("PLAY", "bigFont.fnt");
-                auto statsLabel = CCLabelBMFont::create("STATS", "bigFont.fnt");
-                if (importLabel) importLabel->setScale(0.34f);
-                if (playLabel) playLabel->setScale(0.34f);
-                if (statsLabel) statsLabel->setScale(0.34f);
+                auto importSprite = ButtonSprite::create("IMPORT", "goldFont.fnt", "GJ_button_01.png", 0.5f);
+                auto playSprite = ButtonSprite::create("PLAY", "goldFont.fnt", "GJ_button_01.png", 0.5f);
+                auto statsSprite = ButtonSprite::create("STATS", "goldFont.fnt", "GJ_button_01.png", 0.5f);
 
-                auto importItem = importLabel ? CCMenuItemExt::createSpriteExtra(
-                    importLabel, [](CCMenuItemSpriteExtra*) { importReplayFile(); }
+                auto importItem = importSprite ? CCMenuItemExt::createSpriteExtra(
+                    importSprite, [](CCMenuItemSpriteExtra*) { importReplayFile(); }
                 ) : nullptr;
-                auto playItem = playLabel ? CCMenuItemExt::createSpriteExtra(
-                    playLabel, [](CCMenuItemSpriteExtra*) {
+                auto playItem = playSprite ? CCMenuItemExt::createSpriteExtra(
+                    playSprite, [](CCMenuItemSpriteExtra*) {
                         if (g_playingReplay) stopReplayPlayback(true);
                         else startReplayPlayback();
                     }
                 ) : nullptr;
-                auto statsItem = statsLabel ? CCMenuItemExt::createSpriteExtra(
-                    statsLabel, [](CCMenuItemSpriteExtra*) { showReplayStats(); }
+                auto statsItem = statsSprite ? CCMenuItemExt::createSpriteExtra(
+                    statsSprite, [](CCMenuItemSpriteExtra*) { showReplayStats(); }
                 ) : nullptr;
 
                 if (importItem) {
@@ -320,11 +321,11 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
                     menu->addChild(importItem);
                 }
                 if (playItem) {
-                    playItem->setPosition({0.f, -18.f});
+                    playItem->setPosition({0.f, -34.f});
                     menu->addChild(playItem);
                 }
                 if (statsItem) {
-                    statsItem->setPosition({0.f, -36.f});
+                    statsItem->setPosition({0.f, -68.f});
                     menu->addChild(statsItem);
                 }
 

@@ -623,7 +623,7 @@ namespace {
         for (size_t i = targetIndex + 1; i < g_windowInputs.size(); ++i) {
             const auto& next = g_windowInputs[i];
             const bool nextPlayer2 = next.player2 && twoPlayer;
-            if (nextPlayer2 == targetPlayer2 && next.frame > target.frame) {
+            if (nextPlayer2 == targetPlayer2) {
                 return std::max<uint64_t>(
                     shiftedFrame + 1,
                     next.frame + FRAME_WINDOW_VALIDATION_TAIL

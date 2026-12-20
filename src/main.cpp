@@ -311,15 +311,6 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
         }
     }
 
-    void update(float dt) {
-        // Inject before the original level update so the game consumes an event
-        // on its recorded physics tick rather than one rendered frame later.
-        if (g_activePlayLayer == this && g_playingReplay) {
-            processReplayFrame(this);
-        }
-        PlayLayer::update(dt);
-    }
-
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
 
@@ -357,6 +348,16 @@ class $modify(FrameHUDPlayLayer, PlayLayer) {
 };
 
 class $modify(FrameHUDBaseLayer, GJBaseGameLayer) {
+    void update(float dt) {
+        // GJBaseGameLayer::update is the simulation update path in GD 2.2091.
+        // Inject events before the original update consumes queued button commands.
+        auto layer = g_activePlayLayer;
+        if (layer && static_cast<GJBaseGameLayer*>(layer) == this && g_playingReplay) {
+            processReplayFrame(layer);
+        }
+        GJBaseGameLayer::update(dt);
+    }
+
     void handleButton(bool down, int button, bool isPlayer1) {
         // Always let Geometry Dash process the input. Injected replay inputs
         // are excluded from the live click counter to avoid double counting.

@@ -1632,8 +1632,15 @@ class $modify(FrameHUDBaseLayer, GJBaseGameLayer) {
     }
 
     void handleButton(bool down, int button, bool isPlayer1) {
-        // Always let Geometry Dash process the input. Injected replay inputs
-        // are excluded from the live click counter to avoid double counting.
+        // Ignore physical inputs while the analyzer is driving the level.
+        // Macro inputs are explicitly marked and still pass through.
+        auto activeLayer = g_activePlayLayer;
+        if (g_analyzingWindows && !g_injectingReplayInput && activeLayer &&
+            static_cast<GJBaseGameLayer*>(activeLayer) == this) {
+            return;
+        }
+
+        // Always let Geometry Dash process normal and injected replay inputs.
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
 
         if (g_injectingReplayInput) return;

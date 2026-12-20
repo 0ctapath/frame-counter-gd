@@ -116,6 +116,8 @@ namespace {
     int g_windowProbe = 0;
     int g_windowEarlyMax = 0;
     int g_windowLateMax = 0;
+    std::vector<int> g_windowLinearOffsets;
+    size_t g_windowLinearCursor = 0;
 
     uint64_t g_windowCandidateEndFrame = 0;
     uint64_t g_windowShiftedFrame = 0;
@@ -808,6 +810,8 @@ namespace {
         g_windowLateMax = windowSameButtonLateLimit(targetIndex);
         g_windowSearchSide = 0;
         g_windowSearchMax = 0;
+        g_windowLinearOffsets.clear();
+        g_windowLinearCursor = 0;
         g_windowLastGood = 0;
         g_windowFirstBad = -1;
         g_windowProbe = 0;
@@ -904,6 +908,23 @@ namespace {
         const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
         const bool success = g_windowCandidateSuccess;
 
+        // If the original frame does not survive even after a clean StartPos
+        // replay, count all nearby offsets. Some macros can have a valid
+        // shifted timing even when their imported timestamp itself is invalid.
+        if (g_windowSearchSide == 2) {
+            if (success) ++g_windowResults.back().width;
+            ++g_windowLinearCursor;
+            if (g_windowLinearCursor < g_windowLinearOffsets.size()) {
+                g_windowCandidateOffset = g_windowLinearOffsets[g_windowLinearCursor];
+                beginFrameWindowCandidate(layer);
+                return;
+            }
+
+            ++g_windowTargetCursor;
+            startWindowTarget(layer);
+            return;
+        }
+
         // The unshifted timing is the reference timing. If a checkpoint trial
         // does not reproduce it, retry that event from the selected spawn.
         if (g_windowSearchSide == 0) {
@@ -929,9 +950,26 @@ namespace {
 
             g_windowResults.push_back(result);
             if (!success) {
-                g_windowResults.back().width = 0;
-                ++g_windowTargetCursor;
-                startWindowTarget(layer);
+                auto& failedBaseline = g_windowResults.back();
+                failedBaseline.width = 0;
+                g_windowLinearOffsets.clear();
+                g_windowLinearCursor = 0;
+                for (int offset = -g_windowEarlyMax; offset < 0; ++offset) {
+                    g_windowLinearOffsets.push_back(offset);
+                }
+                for (int offset = 1; offset <= g_windowLateMax; ++offset) {
+                    g_windowLinearOffsets.push_back(offset);
+                }
+
+                if (g_windowLinearOffsets.empty()) {
+                    ++g_windowTargetCursor;
+                    startWindowTarget(layer);
+                    return;
+                }
+
+                g_windowSearchSide = 2;
+                g_windowCandidateOffset = g_windowLinearOffsets.front();
+                beginFrameWindowCandidate(layer);
                 return;
             }
 

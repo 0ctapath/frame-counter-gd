@@ -28,6 +28,7 @@ namespace framehud {
         double framerate = 240.0;
         bool platformer = false;
         uint64_t lastFrame = 0;
+        uint64_t durationFrames = 0;
         std::string format;
         std::string author;
         std::string levelName;
@@ -114,6 +115,22 @@ namespace framehud {
             error = "The JSON replay has an invalid frame rate.";
             return false;
         }
+        const double explicitDurationFrames = jsonNumber(
+            root, {"durationFrames", "lengthFrames"},
+            jsonNumber(metadata, {"durationFrames", "lengthFrames"}, 0.0)
+        );
+        const double durationSeconds = jsonNumber(
+            root, {"durationSeconds"},
+            jsonNumber(metadata, {"durationSeconds"}, 0.0)
+        );
+        if (std::isfinite(explicitDurationFrames) &&
+            explicitDurationFrames > 0.0 && explicitDurationFrames <= 9.0e15) {
+            output.durationFrames = static_cast<uint64_t>(std::llround(explicitDurationFrames));
+        } else if (std::isfinite(durationSeconds) && durationSeconds > 0.0 &&
+                   durationSeconds <= 1.0e12) {
+            output.durationFrames = static_cast<uint64_t>(std::llround(durationSeconds * output.framerate));
+        }
+
         output.platformer = jsonBool(root, {"platformer"}, jsonBool(metadata, {"platformer"}, false));
         output.author = jsonString(root, {"author", "creator"});
         if (output.author.empty()) output.author = jsonString(metadata, {"author", "creator"});
@@ -201,6 +218,7 @@ namespace framehud {
         std::stable_sort(output.inputs.begin(), output.inputs.end(), [](auto const& a, auto const& b) {
             return a.frame < b.frame;
         });
+        output.durationFrames = std::max(output.durationFrames, output.lastFrame);
         return true;
     }
 
@@ -305,6 +323,12 @@ namespace framehud {
             error = "The GDR replay contains an invalid frame rate.";
             return false;
         }
+        if (std::isfinite(duration) && duration > 0.f) {
+            const double frames = static_cast<double>(duration) * framerate;
+            if (std::isfinite(frames) && frames <= 9.0e15) {
+                output.durationFrames = static_cast<uint64_t>(std::llround(frames));
+            }
+        }
         if (!reader.readVar(deathCount) || deathCount > 2'000'000) {
             error = "The GDR death-frame section is invalid.";
             return false;
@@ -399,6 +423,7 @@ namespace framehud {
         std::stable_sort(output.inputs.begin(), output.inputs.end(), [](auto const& a, auto const& b) {
             return a.frame < b.frame;
         });
+        output.durationFrames = std::max(output.durationFrames, output.lastFrame);
         return true;
     }
 

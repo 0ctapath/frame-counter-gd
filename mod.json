@@ -7,7 +7,7 @@
     "name": "FrameHUD",
     "version": "v0.5.0",
     "developer": "FrameHUD Project",
-    "description": "Geometry Dash frame HUD, replay playback, and 240 TPS input frame-window analysis.",
+    "description": "Geometry Dash frame HUD, replay playback, and checkpointed 240 TPS input frame-window analysis.",
     "tags": [
         "gameplay",
         "utility"

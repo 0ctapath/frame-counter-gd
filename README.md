@@ -1,3 +1,4 @@
+# THIS IS AN AI PROJECT, PLEASE DO NOT TAKE IT SERIOUSLY(building process of the geode file)
 # FrameHUD (Geode / Windows / GD 2.2091)
 
 FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.

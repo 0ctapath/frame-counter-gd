@@ -768,9 +768,12 @@ namespace {
         const int maxWindow = configuredWindowScanRadius() * 2 + 1;
         const auto profile = configuredWindowScanProfile();
         const bool validateUntilEnd = Mod::get()->getSettingValue<bool>("window-validate-until-end");
+        const auto validationEvents = configuredWindowValidationEvents();
         const auto validationLabel = validateUntilEnd
             ? std::string("level completion / death")
-            : fmt::format("{} next events", configuredWindowValidationEvents());
+            : (validationEvents > 0
+                ? fmt::format("{} next events", validationEvents)
+                : fmt::format("{} frames", configuredWindowValidationFrames()));
         for (auto const& result : g_windowResults) if (result.estimated) ++estimatedCount;
 
         std::string report = fmt::format(

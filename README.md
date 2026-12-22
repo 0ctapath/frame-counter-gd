@@ -19,6 +19,8 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 - Simulates real fixed 240 TPS game updates in batches under a configurable per-rendered-frame time budget. It does not use a global scheduler speedhack.
 - Displays a histogram using the total number of valid timing positions: `0F` = none, `1F` = one, `2F` = two, and so on. Balanced/Fast results are explicitly marked as edge estimates; Accurate is the exhaustive profile within the selected search radius.
 
+**Current UI scope:** this milestone has a compact results histogram and pause-menu settings entry. It does not yet draw per-input circles or world markers, provide editable per-input rows/timeline, or play tightness-based sounds; those are separate UI features to add after the scan results are validated.
+
 **Important:** `RESULTS` opens the latest frame-window histogram (or replay spacing statistics before a scan); use `ANALYZE` to run a scan. Each result shifts one press or release at a time while every other event keeps its recorded timing. A shifted input is not allowed to cross another input by the same player. By default, the test validates survival through the next input by the same player (or the macro end for that player's last input). `0F` means no valid tested timing position; `1F` means exactly one; `2F` means exactly two. Accurate is exhaustive only within the configured search radius; Balanced and Fast are edge estimates. These are local survivability measurements, not a mathematical proof of all possible timings.
 
 ## Supported replay data

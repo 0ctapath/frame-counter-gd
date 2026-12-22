@@ -5,9 +5,9 @@
     },
     "id": "example.framehud",
     "name": "FrameHUD",
-    "version": "v0.6.0",
+    "version": "v0.8.0",
     "developer": "FrameHUD Project",
-    "description": "Geometry Dash frame HUD, replay playback, and configurable frame-window analysis.",
+    "description": "Geometry Dash frame HUD, replay playback, and full-horizon frame-window analysis.",
     "tags": [
         "gameplay",
         "utility"
@@ -33,40 +33,9 @@
             "type": "title",
             "name": "Frame Window Analyzer"
         },
-        "window-scan-profile": {
-            "name": "Scan Profile",
-            "description": "Accurate tests every offset. Balanced uses exponential edge search. Fast uses wider probe strides and can miss isolated valid offsets.",
-            "type": "string",
-            "default": "Balanced",
-            "one-of": [
-                "Accurate",
-                "Balanced",
-                "Fast"
-            ]
-        },
-        "window-scan-radius": {
-            "name": "Maximum Window Radius",
-            "description": "Maximum number of 240 TPS timing positions tested before and after each input. ±12 can produce up to 25 tested positions including the recorded timing.",
-            "type": "int",
-            "default": 12,
-            "min": 1,
-            "max": 12
-        },
-        "window-count-releases": {
-            "name": "Count Releases",
-            "description": "Measure both presses and releases. Disable to count presses only.",
-            "type": "bool",
-            "default": true
-        },
-        "window-check-past-next-input": {
-            "name": "Validate Past Next Input",
-            "description": "Continue each shifted-input test through the next input by the same player, plus a short tail. Disable for shorter but less contextual tests.",
-            "type": "bool",
-            "default": true
-        },
         "window-fast-restore": {
             "name": "Fast Checkpoint Restore",
-            "description": "Restore the nearest verified checkpoint for each trial. Disable to replay from the selected start position each time; much slower.",
+            "description": "Balanced/Fast may restore verified checkpoints. Accurate always replays each candidate from the selected StartPos for stronger state fidelity.",
             "type": "bool",
             "default": true
         },
@@ -107,6 +76,53 @@
             "default": 240,
             "min": 1,
             "max": 1000
+        },
+        "window-validation-events": {
+            "name": "Validation Events",
+            "description": "When Validate Until Level End is off, replay this many subsequent macro input events after the shifted target before judging survival.",
+            "type": "int",
+            "default": 3,
+            "min": 0,
+            "max": 20
+        },
+        "window-validation-frames": {
+            "name": "Validation Frames",
+            "description": "Fallback simulation horizon after the shifted input when Validate Until Level End is off and there are no later macro events. The analyzer adds a 16-frame physics tail.",
+            "type": "int",
+            "default": 120,
+            "min": 1,
+            "max": 720
+        },
+        "window-include-releases": {
+            "name": "Include Release Events",
+            "description": "Off by default: count only press/click events. Enable to analyze release events too.",
+            "type": "bool",
+            "default": false
+        },
+        "window-scan-profile-v2": {
+            "name": "Scan Profile",
+            "description": "Accurate tests every offset from the selected StartPos through level completion by default. Balanced uses checkpointed edge search. Fast uses wider probe strides.",
+            "type": "string",
+            "default": "Accurate",
+            "one-of": [
+                "Accurate",
+                "Balanced",
+                "Fast"
+            ]
+        },
+        "window-validate-until-end": {
+            "name": "Validate Until Level End",
+            "description": "Strongest test: each shifted input is replayed through level completion, or until death. Disable to use Validation Events or Validation Frames as a shorter local horizon. Accurate mode starts every candidate from the selected StartPos.",
+            "type": "bool",
+            "default": true
+        },
+        "window-scan-radius-v2": {
+            "name": "Maximum Window Radius",
+            "description": "Number of 240 TPS timing positions tested before and after each press. Default ±6 tests up to 13 positions including the recorded timing.",
+            "type": "int",
+            "default": 6,
+            "min": 1,
+            "max": 12
         }
     }
 }

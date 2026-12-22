@@ -1,5 +1,4 @@
-# THIS IS AN AI PROJECT, PLEASE DO NOT TAKE IT SERIOUSLY(building process of the geode file)
-# FrameHUD (Geode / Windows / GD 2.2091)
+# FrameHUD v0.6.0 (Geode / Windows / GD 2.2091)
 
 FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 
@@ -12,9 +11,13 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 - Replays imported input events, including press/release state and player 1/player 2 events.
 - Schedules replay events using GD's integer simulation tick counter at the recording TPS (the HUD TPS setting does not affect playback).
 - Supports classic-mode editor StartPos playback by calculating the StartPos time offset, anchoring to the spawn tick, seeking past earlier events, and restoring buttons held at the spawn point.
-- Measures each input's frame window after one reference replay, using saved game checkpoints, restored-state verification and an exponential/binary search for early and late limits. Invalid checkpoints fall back to a replay from the selected StartPos.
-- Simulates real fixed 240 TPS game updates in batches under a configurable per-frame time budget. It does not use a global scheduler speedhack. The scan radius is configurable from ±1 to ±6 frames (default ±6); a failed original timing triggers a slower exhaustive scan of nearby offsets.
-- Displays a compact histogram using the total number of valid timing positions: `0F` = none, `1F` = one, `2F` = two, and so on. The original timing is included when it survives.
+- Replays the macro once to establish a reference path, then tests timing shifts for each selected input using fixed 240 TPS simulation batches.
+- Provides three scan profiles: **Accurate** tests every offset in the configured range (does not assume that valid positions form one continuous block); **Balanced** uses exponential/binary edge search; **Fast** uses wider probe strides and can miss isolated valid positions.
+- The timing search radius is configurable from ±1 to ±12 positions (default ±12). The recorded timing is included when it survives.
+- Optional release counting, validation through the next same-player input, and checkpoint restore controls.
+- Uses checkpoints with restored-player-state verification when Fast Checkpoint Restore is enabled. A failed checkpoint trial falls back to replay from the selected StartPos; a reference-path mismatch aborts rather than silently reporting an unreliable result.
+- Simulates real fixed 240 TPS game updates in batches under a configurable per-rendered-frame time budget. It does not use a global scheduler speedhack.
+- Displays a histogram using the total number of valid timing positions: `0F` = none, `1F` = one, `2F` = two, and so on. Balanced/Fast results are explicitly marked as edge estimates; Accurate is the exhaustive profile within the selected search radius.
 
 **Important:** `STATS` reports press-event spacing; use `WINDOWS` for survivability-based timing-window estimates. Each result shifts one press or release at a time while every other event keeps its recorded timing. It validates survival through the next input for the same player (or the macro end for that player's last input). `0F` means no valid tested timing position; `1F` means exactly one; `2F` means exactly two. This is a local survivability estimate, not a mathematical proof of all possible timings.
 
@@ -47,7 +50,7 @@ Compact array events may be `[frame, button, down]` or `[frame, button, player2,
 4. Check that the selected replay belongs to the level currently open.
 5. Select **PLAY**. FrameHUD closes the pause menu, restarts at the currently selected editor StartPos (if any), aligns the replay to that position, and begins injecting the remaining inputs.
 6. Pause again and select **STOP** to stop playback, or **STATS** to see event counts and press spacing.
-7. Select **WINDOWS** to run the frame-window counter. Use normal mode (not practice mode) and the same selected StartPos used for playback. FrameHUD first replays the macro once and saves checkpoints every **Window Checkpoint Interval** frames (default 30). It then restores a checkpoint before each input, verifies the restored player state, and tests earlier/later timing shifts using exponential and binary search. If a checkpoint does not match the reference replay, that input falls back to a replay from the selected StartPos. If the original timing fails, nearby offsets are tested individually so valid shifted positions are still counted. The scan uses fixed 240 TPS simulation batches; **Window Scan Time Budget** (default 12 ms) controls how much work is done per rendered frame. **Window Scan Radius** defaults to ±6; lower it to ±2 for a faster, narrower scan. Select **CANCEL** from the pause menu to stop the analysis.
+7. Select **WINDOWS** to run the frame-window analyzer. Use normal mode (not practice mode) and the same selected StartPos used for playback. In the Geode mod settings, choose **Accurate**, **Balanced**, or **Fast**, set the search radius (default ±12), and choose whether releases should be counted. Accurate tests every offset and is the recommended profile when correctness matters; Balanced is a quicker edge estimate; Fast uses wider strides and may miss isolated positions. The analyzer first replays the macro once, then restores checkpoints before trial inputs when Fast Checkpoint Restore is enabled. A checkpoint that does not reproduce the reference player state falls back to replay from the selected StartPos. The fixed 240 TPS scan uses **Scan Time Budget** to control work per rendered frame. Select **CANCEL** from the pause menu to stop analysis.
 
 Use playback only with a replay made for the same level and compatible game conditions. FrameHUD does not currently validate the level ID/name against the open level, reproduce random seeds, or correct physics differences. Nondeterministic triggers, physics bypass differences, and version mismatches can make playback diverge.
 
@@ -96,7 +99,7 @@ Remove-Item -Recurse -Force .\build -ErrorAction SilentlyContinue
 geode build --ninja
 ```
 
-A successful build should produce a `.geode` package in the build output folder. The v0.5.0 checkpoint and batched-simulation engine needs a fresh local Windows build and in-game validation.
+A successful build should produce a `.geode` package in the build output folder. The v0.6.0 checkpoint and batched-simulation engine needs a fresh local Windows build and in-game validation.
 
 ## Current limitations / next milestone
 

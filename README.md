@@ -6,7 +6,7 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 
 - Displays the current gameplay frame using `int(levelTime * TPS) + 1`.
 - Counts live press events and displays the gap between the latest two press events.
-- Adds `IMPORT`, `PLAY`/`STOP`, `WINDOWS`, and `STATS` controls to the level pause menu (not over live gameplay).
+- Adds `IMPORT`, `PLAY`/`STOP`, `ANALYZE`/`CANCEL`, `RESULTS`, and `SETTINGS` controls to the level pause menu (not over live gameplay).
 - Imports modern binary GDR/GDR2 replay files and JSON replay files.
 - Replays imported input events, including press/release state and player 1/player 2 events.
 - Schedules replay events using GD's integer simulation tick counter at the recording TPS (the HUD TPS setting does not affect playback).
@@ -19,7 +19,7 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 - Simulates real fixed 240 TPS game updates in batches under a configurable per-rendered-frame time budget. It does not use a global scheduler speedhack.
 - Displays a histogram using the total number of valid timing positions: `0F` = none, `1F` = one, `2F` = two, and so on. Balanced/Fast results are explicitly marked as edge estimates; Accurate is the exhaustive profile within the selected search radius.
 
-**Important:** `STATS` reports press-event spacing; use `WINDOWS` for survivability-based timing-window estimates. Each result shifts one press or release at a time while every other event keeps its recorded timing. It validates survival through the next input for the same player (or the macro end for that player's last input). `0F` means no valid tested timing position; `1F` means exactly one; `2F` means exactly two. This is a local survivability estimate, not a mathematical proof of all possible timings.
+**Important:** `RESULTS` opens the latest frame-window histogram (or replay spacing statistics before a scan); use `ANALYZE` to run a scan. Each result shifts one press or release at a time while every other event keeps its recorded timing. A shifted input is not allowed to cross another input by the same player. By default, the test validates survival through the next input by the same player (or the macro end for that player's last input). `0F` means no valid tested timing position; `1F` means exactly one; `2F` means exactly two. Accurate is exhaustive only within the configured search radius; Balanced and Fast are edge estimates. These are local survivability measurements, not a mathematical proof of all possible timings.
 
 ## Supported replay data
 
@@ -50,7 +50,7 @@ Compact array events may be `[frame, button, down]` or `[frame, button, player2,
 4. Check that the selected replay belongs to the level currently open.
 5. Select **PLAY**. FrameHUD closes the pause menu, restarts at the currently selected editor StartPos (if any), aligns the replay to that position, and begins injecting the remaining inputs.
 6. Pause again and select **STOP** to stop playback, or **STATS** to see event counts and press spacing.
-7. Select **WINDOWS** to run the frame-window analyzer. Use normal mode (not practice mode) and the same selected StartPos used for playback. In the Geode mod settings, choose **Accurate**, **Balanced**, or **Fast**, set the search radius (default ±12), and choose whether releases should be counted. Accurate tests every offset and is the recommended profile when correctness matters; Balanced is a quicker edge estimate; Fast uses wider strides and may miss isolated positions. The analyzer first replays the macro once, then restores checkpoints before trial inputs when Fast Checkpoint Restore is enabled. A checkpoint that does not reproduce the reference player state falls back to replay from the selected StartPos. The fixed 240 TPS scan uses **Scan Time Budget** to control work per rendered frame. Select **CANCEL** from the pause menu to stop analysis.
+7. Select **ANALYZE** to run the frame-window analyzer. Use normal mode (not practice mode) and the same selected StartPos used for playback. In the Geode mod settings, choose **Accurate**, **Balanced**, or **Fast**, set the search radius (default ±12), and choose whether releases should be counted. Accurate tests every offset and is the recommended profile when correctness matters; Balanced is a quicker edge estimate; Fast uses wider strides and may miss isolated positions. The analyzer first replays the macro once, then restores checkpoints before trial inputs when Fast Checkpoint Restore is enabled. A checkpoint that does not reproduce the reference player state falls back to replay from the selected StartPos. The fixed 240 TPS scan uses **Scan Time Budget** to control work per rendered frame. Select **CANCEL** from the pause menu to stop analysis.
 
 Use playback only with a replay made for the same level and compatible game conditions. FrameHUD does not currently validate the level ID/name against the open level, reproduce random seeds, or correct physics differences. Nondeterministic triggers, physics bypass differences, and version mismatches can make playback diverge.
 

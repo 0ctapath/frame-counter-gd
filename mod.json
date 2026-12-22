@@ -5,9 +5,9 @@
     },
     "id": "example.framehud",
     "name": "FrameHUD",
-    "version": "v0.6.0",
+    "version": "v0.7.0",
     "developer": "FrameHUD Project",
-    "description": "Geometry Dash frame HUD, replay playback, and configurable frame-window analysis.",
+    "description": "Geometry Dash frame HUD, replay playback, and corrected local frame-window analysis.",
     "tags": [
         "gameplay",
         "utility"
@@ -35,9 +35,9 @@
         },
         "window-scan-profile": {
             "name": "Scan Profile",
-            "description": "Accurate tests every offset. Balanced uses exponential edge search. Fast uses wider probe strides and can miss isolated valid offsets.",
+            "description": "Accurate replays every candidate from the selected StartPos and checks every offset. Balanced uses verified checkpoints with edge search. Fast uses wider edge probes.",
             "type": "string",
-            "default": "Balanced",
+            "default": "Accurate",
             "one-of": [
                 "Accurate",
                 "Balanced",
@@ -54,19 +54,13 @@
         },
         "window-count-releases": {
             "name": "Count Releases",
-            "description": "Measure both presses and releases. Disable to count presses only.",
+            "description": "Off (default): count press/click events only, like most frame-window counters. Enable to analyze release events too.",
             "type": "bool",
-            "default": true
-        },
-        "window-check-past-next-input": {
-            "name": "Validate Past Next Input",
-            "description": "Continue each shifted-input test through the next input by the same player, plus a short tail. Disable for shorter but less contextual tests.",
-            "type": "bool",
-            "default": true
+            "default": false
         },
         "window-fast-restore": {
             "name": "Fast Checkpoint Restore",
-            "description": "Restore the nearest verified checkpoint for each trial. Disable to replay from the selected start position each time; much slower.",
+            "description": "Balanced/Fast may restore verified checkpoints. Accurate always replays each candidate from the selected StartPos for stronger state fidelity.",
             "type": "bool",
             "default": true
         },
@@ -107,6 +101,22 @@
             "default": 240,
             "min": 1,
             "max": 1000
+        },
+        "window-validation-events": {
+            "name": "Validation Events",
+            "description": "Number of subsequent macro input events to replay after the shifted target before judging survival. Default 3 includes later press/release events. Set 0 to use Validation Frames.",
+            "type": "int",
+            "default": 3,
+            "min": 0,
+            "max": 20
+        },
+        "window-validation-frames": {
+            "name": "Validation Frames",
+            "description": "Fallback simulation horizon after the shifted input when Validation Events is 0 or no later events remain. The analyzer adds a short physics tail.",
+            "type": "int",
+            "default": 120,
+            "min": 1,
+            "max": 720
         }
     }
 }

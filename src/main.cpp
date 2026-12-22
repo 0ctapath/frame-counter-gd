@@ -45,13 +45,19 @@ namespace {
     uint64_t g_replaySkipBeforeFrame = 0;
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
 
-    constexpr int FRAME_WINDOW_MAX_SCAN_RADIUS = 6;
+    constexpr int FRAME_WINDOW_MAX_SCAN_RADIUS = 12;
     constexpr int FRAME_WINDOW_VALIDATION_TAIL = 2;
     constexpr int FRAME_WINDOW_FINAL_TAIL = 16;
 
     int configuredWindowScanRadius() {
         const auto value = Mod::get()->getSettingValue<int64_t>("window-scan-radius");
         return static_cast<int>(std::clamp<int64_t>(value, 1, FRAME_WINDOW_MAX_SCAN_RADIUS));
+    }
+
+    std::string configuredWindowScanProfile() {
+        const auto value = Mod::get()->getSettingValue<std::string>("window-scan-profile");
+        if (value == "Accurate" || value == "Fast") return value;
+        return "Balanced";
     }
 
     struct FrameWindowResult {
@@ -64,6 +70,7 @@ namespace {
         bool baselineValid = false;
         bool cappedEarly = false;
         bool cappedLate = false;
+        bool estimated = false;
     };
 
     struct WindowSample {
@@ -579,7 +586,7 @@ namespace {
         g_windowCandidateStartFrame = checkpoint.frame;
     }
 
-    int windowSameButtonEarlyLimit(size_t targetIndex) {
+    int windowSamePlayerEarlyLimit(size_t targetIndex) {
         auto const& target = g_windowInputs[targetIndex];
         int limit = std::min<int>(
             configuredWindowScanRadius(),
@@ -588,7 +595,7 @@ namespace {
 
         for (size_t i = targetIndex; i-- > 0;) {
             auto const& previous = g_windowInputs[i];
-            if (previous.button == target.button && previous.player2 == target.player2) {
+            if (previous.player2 == target.player2) {
                 const int64_t available = static_cast<int64_t>(target.frame) -
                     static_cast<int64_t>(previous.frame) - 1;
                 limit = std::min(limit, static_cast<int>(std::max<int64_t>(0, available)));
@@ -598,13 +605,13 @@ namespace {
         return limit;
     }
 
-    int windowSameButtonLateLimit(size_t targetIndex) {
+    int windowSamePlayerLateLimit(size_t targetIndex) {
         auto const& target = g_windowInputs[targetIndex];
         int limit = configuredWindowScanRadius();
 
         for (size_t i = targetIndex + 1; i < g_windowInputs.size(); ++i) {
             auto const& next = g_windowInputs[i];
-            if (next.button == target.button && next.player2 == target.player2) {
+            if (next.player2 == target.player2) {
                 const int64_t available = static_cast<int64_t>(next.frame) -
                     static_cast<int64_t>(target.frame) - 1;
                 limit = std::min(limit, static_cast<int>(std::max<int64_t>(0, available)));
@@ -625,21 +632,22 @@ namespace {
             g_activePlayLayer->m_levelSettings->m_twoPlayerMode;
         const bool targetPlayer2 = target.player2 && twoPlayer;
 
+        const bool checkPastNextInput = Mod::get()->getSettingValue<bool>("window-check-past-next-input");
         for (size_t i = targetIndex + 1; i < g_windowInputs.size(); ++i) {
             const auto& next = g_windowInputs[i];
             const bool nextPlayer2 = next.player2 && twoPlayer;
             if (nextPlayer2 == targetPlayer2) {
-                return std::max<uint64_t>(
-                    shiftedFrame + 1,
-                    next.frame + FRAME_WINDOW_VALIDATION_TAIL
-                );
+                const uint64_t endFrame = checkPastNextInput
+                    ? next.frame + FRAME_WINDOW_VALIDATION_TAIL
+                    : shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL;
+                return std::max<uint64_t>(shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL, endFrame);
             }
         }
 
-        return std::max<uint64_t>(
-            shiftedFrame + 1,
-            g_windowReferenceEndFrame
-        );
+        const uint64_t endFrame = checkPastNextInput
+            ? g_windowReferenceEndFrame
+            : shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL;
+        return std::max<uint64_t>(shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL, endFrame);
     }
 
     void finishFrameWindowCandidate(PlayLayer* layer, bool success) {
@@ -662,6 +670,7 @@ namespace {
         size_t pressCount = 0;
         size_t releaseCount = 0;
         size_t cappedCount = 0;
+        size_t estimatedCount = 0;
         size_t totalWindow = 0;
 
         for (auto const& result : g_windowResults) {
@@ -681,9 +690,13 @@ namespace {
             ? static_cast<double>(totalWindow) / static_cast<double>(g_windowResults.size())
             : 0.0;
         const int maxWindow = configuredWindowScanRadius() * 2 + 1;
+        const auto profile = configuredWindowScanProfile();
+        for (auto const& result : g_windowResults) if (result.estimated) ++estimatedCount;
 
         std::string report = fmt::format(
-            "Inputs {} ({}P/{}R) | baseline failed {}\nVALID TIMING FRAMES\n",
+            "Profile: {}{}\nInputs {} ({}P/{}R) | baseline failed {}\nVALID TIMING POSITIONS\n",
+            profile,
+            profile == "Accurate" ? " (all offsets tested)" : (profile == "Fast" ? " (coarse estimate)" : " (edge estimate)"),
             g_windowResults.size(), pressCount, releaseCount, noBaseline
         );
 
@@ -698,8 +711,8 @@ namespace {
         }
 
         report += fmt::format(
-            "Average {:.2f}F | search bounds reached {}",
-            averageWindow, cappedCount
+            "Average {:.2f}F | search bounds reached {} | approximate inputs {}",
+            averageWindow, cappedCount, estimatedCount
         );
         showAlert("Frame Window Counter", report);
     }
@@ -770,7 +783,8 @@ namespace {
         );
 
         bool restoredCheckpoint = false;
-        if (g_windowHasChosenCheckpoint &&
+        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        if (fastRestore && g_windowHasChosenCheckpoint &&
             g_windowChosenCheckpoint < g_windowCheckpoints.size()) {
             auto const& checkpoint = g_windowCheckpoints[g_windowChosenCheckpoint];
             if (checkpoint.valid &&
@@ -820,7 +834,8 @@ namespace {
                 return checkpoint.valid && checkpoint.object;
             }
         );
-        if (!anyValidCheckpoint && g_windowTargetCursor > 0) {
+        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        if (fastRestore && !anyValidCheckpoint && g_windowTargetCursor > 0) {
             abortFrameWindowAnalysis(
                 layer,
                 "All saved checkpoints failed reference verification. The analyzer stopped rather than falling back to repeated full replays and producing a very slow scan."
@@ -830,8 +845,8 @@ namespace {
 
         const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
         const auto& target = g_windowInputs[targetIndex];
-        g_windowEarlyMax = windowSameButtonEarlyLimit(targetIndex);
-        g_windowLateMax = windowSameButtonLateLimit(targetIndex);
+        g_windowEarlyMax = windowSamePlayerEarlyLimit(targetIndex);
+        g_windowLateMax = windowSamePlayerLateLimit(targetIndex);
         g_windowSearchSide = 0;
         g_windowSearchMax = 0;
         g_windowLinearOffsets.clear();
@@ -1006,6 +1021,33 @@ namespace {
                 return;
             }
 
+            if (configuredWindowScanProfile() == "Accurate") {
+                // Accurate mode does not assume that survivable timings form one
+                // continuous interval. Test every offset independently.
+                auto& exactResult = g_windowResults.back();
+                exactResult.width = 1; // the recorded timing survived
+                exactResult.estimated = false;
+                g_windowLinearOffsets.clear();
+                g_windowLinearCursor = 0;
+                for (int offset = -g_windowEarlyMax; offset < 0; ++offset) {
+                    g_windowLinearOffsets.push_back(offset);
+                }
+                for (int offset = 1; offset <= g_windowLateMax; ++offset) {
+                    g_windowLinearOffsets.push_back(offset);
+                }
+                if (g_windowLinearOffsets.empty()) {
+                    ++g_windowTargetCursor;
+                    startWindowTarget(layer);
+                    return;
+                }
+                g_windowSearchSide = 2;
+                g_windowCandidateOffset = g_windowLinearOffsets.front();
+                beginFrameWindowCandidate(layer);
+                return;
+            }
+
+            auto& estimatedResult = g_windowResults.back();
+            estimatedResult.estimated = true;
             startWindowSide(layer, -1);
             return;
         }
@@ -1024,9 +1066,10 @@ namespace {
                     finishWindowSide(layer);
                     return;
                 }
+                const int multiplier = configuredWindowScanProfile() == "Fast" ? 4 : 2;
                 g_windowProbe = std::min(
                     g_windowSearchMax,
-                    std::max(g_windowLastGood + 1, g_windowLastGood * 2)
+                    std::max(g_windowLastGood + 1, g_windowLastGood * multiplier)
                 );
             }
         } else {
@@ -1047,7 +1090,8 @@ namespace {
         if (!g_analyzingWindows || !layer ||
             g_windowScanPhase != WindowScanPhase::Reference) return;
 
-        if (g_windowCheckpoints.empty()) {
+        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        if (fastRestore && g_windowCheckpoints.empty()) {
             abortFrameWindowAnalysis(
                 layer,
                 "Geometry Dash did not create any reusable checkpoints during the reference replay. The fast scanner stopped instead of replaying the full StartPos for every input."
@@ -1145,7 +1189,8 @@ namespace {
                 auto sample = captureWindowSample(layer);
                 if (sample.valid) g_windowReferenceSamples[static_cast<size_t>(roundedFrame)] = sample;
 
-                if (roundedFrame >= g_windowNextCheckpointFrame) {
+                if (Mod::get()->getSettingValue<bool>("window-fast-restore") &&
+                    roundedFrame >= g_windowNextCheckpointFrame) {
                     saveWindowCheckpoint(layer, roundedFrame);
                     g_replayStatus = fmt::format(
                         "WINDOW PREP  {} / {}F  {} CHECKPOINTS",
@@ -1325,13 +1370,20 @@ namespace {
 
         g_windowTargets.clear();
         g_windowTargets.reserve(g_windowInputs.size());
+        const bool countReleases = Mod::get()->getSettingValue<bool>("window-count-releases");
         for (size_t i = 0; i < g_windowInputs.size(); ++i) {
+            if (!countReleases && !g_windowInputs[i].down) continue;
             g_windowTargets.push_back(i);
+        }
+        if (g_windowTargets.empty()) {
+            showAlert("Frame Window Counter", "There are no inputs selected for counting. Enable release counting or use a macro with press events.");
+            return;
         }
 
         // Practice mode builds the game's dynamic-object save lists. The scan
         // then runs in normal mode while retaining access to checkpoint saves.
-        if (layer->m_dynamicSaveObjects.empty() &&
+        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        if (fastRestore && layer->m_dynamicSaveObjects.empty() &&
             layer->m_activeSaveObjects1.empty() &&
             layer->m_activeSaveObjects2.empty()) {
             g_startingReplay = true;
@@ -1541,17 +1593,19 @@ class $modify(FrameHUDPauseLayer, PauseLayer) {
             0.55f
         );
         auto windowsSprite = ButtonSprite::create(
-            g_analyzingWindows ? "CANCEL" : "WINDOWS",
+            g_analyzingWindows ? "CANCEL" : "ANALYZE",
             "goldFont.fnt",
             g_analyzingWindows ? "GJ_button_06.png" : "GJ_button_01.png",
             0.48f
         );
-        auto statsSprite = ButtonSprite::create("STATS", "goldFont.fnt", "GJ_button_01.png", 0.55f);
+        auto statsSprite = ButtonSprite::create("RESULTS", "goldFont.fnt", "GJ_button_01.png", 0.50f);
+        auto settingsSprite = ButtonSprite::create("SETTINGS", "goldFont.fnt", "GJ_button_01.png", 0.46f);
 
         if (importSprite) importSprite->setScale(0.46f);
         if (playSprite) playSprite->setScale(0.46f);
         if (windowsSprite) windowsSprite->setScale(0.46f);
         if (statsSprite) statsSprite->setScale(0.46f);
+        if (settingsSprite) settingsSprite->setScale(0.46f);
 
         auto importItem = importSprite ? CCMenuItemExt::createSpriteExtra(
             importSprite, [](CCMenuItemSpriteExtra*) { importReplayFile(); }
@@ -1588,24 +1642,36 @@ class $modify(FrameHUDPauseLayer, PauseLayer) {
             }
         ) : nullptr;
         auto statsItem = statsSprite ? CCMenuItemExt::createSpriteExtra(
-            statsSprite, [](CCMenuItemSpriteExtra*) { showReplayStats(); }
+            statsSprite, [](CCMenuItemSpriteExtra*) {
+                if (!g_windowResults.empty()) showFrameWindowResults();
+                else showReplayStats();
+            }
+        ) : nullptr;
+        auto settingsItem = settingsSprite ? CCMenuItemExt::createSpriteExtra(
+            settingsSprite, [](CCMenuItemSpriteExtra*) {
+                geode::openSettingsPopup(Mod::get(), true);
+            }
         ) : nullptr;
 
         if (importItem) {
-            importItem->setPosition({-165.f, 0.f});
+            importItem->setPosition({-190.f, 0.f});
             menu->addChild(importItem);
         }
         if (playItem) {
-            playItem->setPosition({-55.f, 0.f});
+            playItem->setPosition({-95.f, 0.f});
             menu->addChild(playItem);
         }
         if (windowsItem) {
-            windowsItem->setPosition({55.f, 0.f});
+            windowsItem->setPosition({0.f, 0.f});
             menu->addChild(windowsItem);
         }
         if (statsItem) {
-            statsItem->setPosition({165.f, 0.f});
+            statsItem->setPosition({95.f, 0.f});
             menu->addChild(statsItem);
+        }
+        if (settingsItem) {
+            settingsItem->setPosition({190.f, 0.f});
+            menu->addChild(settingsItem);
         }
 
         this->addChild(menu, 1002);

@@ -5,14 +5,18 @@
     },
     "id": "example.framehud",
     "name": "FrameHUD",
-    "version": "v0.5.0",
+    "version": "v0.6.0",
     "developer": "FrameHUD Project",
-    "description": "Geometry Dash frame HUD, replay playback, and checkpointed 240 TPS input frame-window analysis.",
+    "description": "Geometry Dash frame HUD, replay playback, and configurable frame-window analysis.",
     "tags": [
         "gameplay",
         "utility"
     ],
     "settings": {
+        "general-title": {
+            "type": "title",
+            "name": "General"
+        },
         "show-hud": {
             "name": "Show HUD",
             "description": "Show the live frame and click timing overlay during gameplay.",
@@ -25,33 +29,74 @@
             "type": "bool",
             "default": true
         },
+        "replay-analysis-title": {
+            "type": "title",
+            "name": "Frame Window Analyzer"
+        },
+        "window-scan-profile": {
+            "name": "Scan Profile",
+            "description": "Accurate tests every offset. Balanced uses exponential edge search. Fast uses wider probe strides and can miss isolated valid offsets.",
+            "type": "string",
+            "default": "Balanced",
+            "one-of": [
+                "Accurate",
+                "Balanced",
+                "Fast"
+            ]
+        },
         "window-scan-radius": {
-            "name": "Window Scan Radius",
-            "description": "Maximum timing adjustment checked in each direction. The default ±6 checks a wide window; lower it to ±2 for fewer trial runs.",
+            "name": "Maximum Window Radius",
+            "description": "Maximum number of 240 TPS timing positions tested before and after each input. ±12 can produce up to 25 tested positions including the recorded timing.",
             "type": "int",
-            "default": 6,
+            "default": 12,
             "min": 1,
-            "max": 6
+            "max": 12
+        },
+        "window-count-releases": {
+            "name": "Count Releases",
+            "description": "Measure both presses and releases. Disable to count presses only.",
+            "type": "bool",
+            "default": true
+        },
+        "window-check-past-next-input": {
+            "name": "Validate Past Next Input",
+            "description": "Continue each shifted-input test through the next input by the same player, plus a short tail. Disable for shorter but less contextual tests.",
+            "type": "bool",
+            "default": true
+        },
+        "window-fast-restore": {
+            "name": "Fast Checkpoint Restore",
+            "description": "Restore the nearest verified checkpoint for each trial. Disable to replay from the selected start position each time; much slower.",
+            "type": "bool",
+            "default": true
+        },
+        "performance-title": {
+            "type": "title",
+            "name": "Performance"
         },
         "window-checkpoint-interval": {
-            "name": "Window Checkpoint Interval",
-            "description": "How often a reference replay saves a restorable game state. Lower values shorten trial replays but use more memory.",
+            "name": "Checkpoint Interval",
+            "description": "Frames between reference replay checkpoints. Lower values can shorten trial replays but use more memory.",
             "type": "int",
             "default": 30,
             "min": 10,
             "max": 120
         },
         "window-scan-budget-ms": {
-            "name": "Window Scan Time Budget",
-            "description": "Maximum time per rendered frame used for fixed 240 TPS analysis steps. Higher values scan faster but may make the game less responsive.",
+            "name": "Scan Time Budget",
+            "description": "Maximum time spent simulating per rendered frame. Higher values finish sooner but can make Geometry Dash less responsive.",
             "type": "float",
-            "default": 12.0,
-            "min": 2.0,
-            "max": 16.0
+            "default": 14,
+            "min": 2,
+            "max": 20,
+            "control": {
+                "slider": true,
+                "slider-step": 1
+            }
         },
         "window-fast-scan": {
             "name": "Skip Visual Updates During Scan",
-            "description": "Skips visibility culling updates during analysis batches. This does not change physics or input timing.",
+            "description": "Skips visibility culling during analysis batches. This does not change physics or input timing.",
             "type": "bool",
             "default": true
         },

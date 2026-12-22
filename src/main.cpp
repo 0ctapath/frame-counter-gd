@@ -640,14 +640,14 @@ namespace {
                 const uint64_t endFrame = checkPastNextInput
                     ? next.frame + FRAME_WINDOW_VALIDATION_TAIL
                     : shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL;
-                return std::max<uint64_t>(shiftedFrame + 1, endFrame);
+                return std::max<uint64_t>(shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL, endFrame);
             }
         }
 
-        return std::max<uint64_t>(
-            shiftedFrame + 1,
-            g_windowReferenceEndFrame
-        );
+        const uint64_t endFrame = checkPastNextInput
+            ? g_windowReferenceEndFrame
+            : shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL;
+        return std::max<uint64_t>(shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL, endFrame);
     }
 
     void finishFrameWindowCandidate(PlayLayer* layer, bool success) {
@@ -1189,7 +1189,8 @@ namespace {
                 auto sample = captureWindowSample(layer);
                 if (sample.valid) g_windowReferenceSamples[static_cast<size_t>(roundedFrame)] = sample;
 
-                if (roundedFrame >= g_windowNextCheckpointFrame) {
+                if (Mod::get()->getSettingValue<bool>("window-fast-restore") &&
+                    roundedFrame >= g_windowNextCheckpointFrame) {
                     saveWindowCheckpoint(layer, roundedFrame);
                     g_replayStatus = fmt::format(
                         "WINDOW PREP  {} / {}F  {} CHECKPOINTS",
@@ -1381,7 +1382,8 @@ namespace {
 
         // Practice mode builds the game's dynamic-object save lists. The scan
         // then runs in normal mode while retaining access to checkpoint saves.
-        if (layer->m_dynamicSaveObjects.empty() &&
+        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        if (fastRestore && layer->m_dynamicSaveObjects.empty() &&
             layer->m_activeSaveObjects1.empty() &&
             layer->m_activeSaveObjects2.empty()) {
             g_startingReplay = true;

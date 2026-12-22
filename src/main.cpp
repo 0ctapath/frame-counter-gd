@@ -55,7 +55,7 @@ namespace {
     }
 
     std::string configuredWindowScanProfile() {
-        const auto value = Mod::get()->getSettingValue<std::string>("window-scan-profile");
+        const auto value = Mod::get()->getSettingValue<std::string>("window-scan-profile-v2");
         if (value == "Accurate" || value == "Fast") return value;
         return "Balanced";
     }
@@ -98,6 +98,12 @@ namespace {
         float x2 = 0.f;
         float y2 = 0.f;
         double yVelocity2 = 0.0;
+        double xVelocity1 = 0.0;
+        double xVelocity2 = 0.0;
+        float rotation1 = 0.f;
+        float rotation2 = 0.f;
+        uint32_t state1 = 0;
+        uint32_t state2 = 0;
         bool dual = false;
         bool valid = false;
     };
@@ -420,6 +426,33 @@ namespace {
         }
     }
 
+    uint32_t windowPlayerStateFlags(PlayerObject* player) {
+        if (!player) return 0;
+        uint32_t flags = 0;
+        flags |= static_cast<uint32_t>(player->m_isBall) << 0;
+        flags |= static_cast<uint32_t>(player->m_isShip) << 1;
+        flags |= static_cast<uint32_t>(player->m_isBird) << 2;
+        flags |= static_cast<uint32_t>(player->m_isDart) << 3;
+        flags |= static_cast<uint32_t>(player->m_isRobot) << 4;
+        flags |= static_cast<uint32_t>(player->m_isSpider) << 5;
+        flags |= static_cast<uint32_t>(player->m_isSwing) << 6;
+        flags |= static_cast<uint32_t>(player->m_isUpsideDown) << 7;
+        flags |= static_cast<uint32_t>(player->m_isSideways) << 8;
+        flags |= static_cast<uint32_t>(player->m_isDashing) << 9;
+        flags |= static_cast<uint32_t>(player->m_isOnGround) << 10;
+        flags |= static_cast<uint32_t>(player->m_isOnSlope) << 11;
+        flags |= static_cast<uint32_t>(player->m_jumpBuffered) << 12;
+        flags |= static_cast<uint32_t>(player->m_wasJumpBuffered) << 13;
+        flags |= static_cast<uint32_t>(player->m_statePreJump) << 14;
+        flags |= static_cast<uint32_t>(player->m_ringJumpedSincePress) << 15;
+        flags |= static_cast<uint32_t>(player->m_usedRingThisStep) << 16;
+        flags |= static_cast<uint32_t>(player->m_touchedRing) << 17;
+        flags |= static_cast<uint32_t>(player->m_touchedCustomRing) << 18;
+        flags |= static_cast<uint32_t>(player->m_touchedGravityPortal) << 19;
+        flags |= static_cast<uint32_t>(player->m_isCollidingWithSlope) << 20;
+        return flags;
+    }
+
     WindowSample captureWindowSample(PlayLayer* layer) {
         WindowSample sample;
         if (!layer || !layer->m_player1 || layer->m_player1->m_isDead) return sample;
@@ -428,13 +461,20 @@ namespace {
         sample.x1 = p1->m_position.x;
         sample.y1 = p1->m_position.y;
         sample.yVelocity1 = p1->m_yVelocity;
+        sample.xVelocity1 = p1->getCurrentXVelocity();
+        sample.rotation1 = p1->getRotation();
+        sample.state1 = windowPlayerStateFlags(p1);
         sample.dual = layer->m_gameState.m_isDualMode;
         if (sample.dual && !layer->m_player2) return WindowSample{};
 
         if (sample.dual && layer->m_player2) {
-            sample.x2 = layer->m_player2->m_position.x;
-            sample.y2 = layer->m_player2->m_position.y;
-            sample.yVelocity2 = layer->m_player2->m_yVelocity;
+            auto p2 = layer->m_player2;
+            sample.x2 = p2->m_position.x;
+            sample.y2 = p2->m_position.y;
+            sample.yVelocity2 = p2->m_yVelocity;
+            sample.xVelocity2 = p2->getCurrentXVelocity();
+            sample.rotation2 = p2->getRotation();
+            sample.state2 = windowPlayerStateFlags(p2);
         }
         sample.valid = true;
         return sample;
@@ -445,9 +485,11 @@ namespace {
         // A checkpoint is accepted only when the restored player sample is
         // bit-for-bit equal to the reference replay sample. A near match is
         // not enough for a frame-window measurement.
-        if (a.x1 != b.x1 || a.y1 != b.y1 || a.yVelocity1 != b.yVelocity1) return false;
+        if (a.x1 != b.x1 || a.y1 != b.y1 || a.yVelocity1 != b.yVelocity1 ||
+            a.xVelocity1 != b.xVelocity1 || a.rotation1 != b.rotation1 || a.state1 != b.state1) return false;
         if (a.dual &&
-            (a.x2 != b.x2 || a.y2 != b.y2 || a.yVelocity2 != b.yVelocity2)) return false;
+            (a.x2 != b.x2 || a.y2 != b.y2 || a.yVelocity2 != b.yVelocity2 ||
+             a.xVelocity2 != b.xVelocity2 || a.rotation2 != b.rotation2 || a.state2 != b.state2)) return false;
         return true;
     }
 
@@ -646,6 +688,10 @@ namespace {
     }
 
     uint64_t windowCandidateEndFrame(size_t targetIndex, uint64_t shiftedFrame) {
+        if (Mod::get()->getSettingValue<bool>("window-validate-until-end")) {
+            return g_windowReferenceEndFrame;
+        }
+
         const int requestedEvents = configuredWindowValidationEvents();
         const size_t remainingEvents = g_windowInputs.size() - targetIndex - 1;
         const size_t eventsToValidate = std::min(

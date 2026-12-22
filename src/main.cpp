@@ -82,7 +82,7 @@ namespace {
         size_t eventIndex = 0;
         uint64_t recordedFrame = 0;
         bool down = true;
-        int width = 0;                 // total valid timing positions
+        int width = 0;                 // contiguous primary window containing the recorded timing
         int earlyFrames = 0;
         int lateFrames = 0;
         bool baselineValid = false;
@@ -984,9 +984,9 @@ namespace {
         const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
         const bool success = g_windowCandidateSuccess;
 
-        // If the original frame does not survive even after a clean StartPos
-        // replay, count all nearby offsets. Some macros can have a valid
-        // shifted timing even when their imported timestamp itself is invalid.
+        // The recorded timing is the reference point. If it cannot survive
+        // the validation horizon, the imported replay is not a trustworthy
+        // baseline and we stop rather than inventing a window around a failure.
         if (g_windowSearchSide == 2) {
             if (success && configuredWindowScanProfile() == "Accurate") {
                 const int index = g_windowCandidateOffset + g_windowEarlyMax;
@@ -1237,7 +1237,7 @@ namespace {
                 auto sample = captureWindowSample(layer);
                 if (sample.valid) g_windowReferenceSamples[static_cast<size_t>(roundedFrame)] = sample;
 
-                if (Mod::get()->getSettingValue<bool>("window-fast-restore") &&
+                if (configuredFastWindowRestore() &&
                     roundedFrame >= g_windowNextCheckpointFrame) {
                     saveWindowCheckpoint(layer, roundedFrame);
                     g_replayStatus = fmt::format(
@@ -1421,7 +1421,7 @@ namespace {
 
         g_windowTargets.clear();
         g_windowTargets.reserve(g_windowInputs.size());
-        const bool countReleases = Mod::get()->getSettingValue<bool>("window-count-releases");
+        const bool countReleases = Mod::get()->getSettingValue<bool>("window-include-releases");
         for (size_t i = 0; i < g_windowInputs.size(); ++i) {
             if (!countReleases && !g_windowInputs[i].down) continue;
             g_windowTargets.push_back(i);

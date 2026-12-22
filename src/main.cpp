@@ -586,7 +586,7 @@ namespace {
         g_windowCandidateStartFrame = checkpoint.frame;
     }
 
-    int windowSameButtonEarlyLimit(size_t targetIndex) {
+    int windowSamePlayerEarlyLimit(size_t targetIndex) {
         auto const& target = g_windowInputs[targetIndex];
         int limit = std::min<int>(
             configuredWindowScanRadius(),
@@ -595,7 +595,7 @@ namespace {
 
         for (size_t i = targetIndex; i-- > 0;) {
             auto const& previous = g_windowInputs[i];
-            if (previous.button == target.button && previous.player2 == target.player2) {
+            if (previous.player2 == target.player2) {
                 const int64_t available = static_cast<int64_t>(target.frame) -
                     static_cast<int64_t>(previous.frame) - 1;
                 limit = std::min(limit, static_cast<int>(std::max<int64_t>(0, available)));
@@ -605,13 +605,13 @@ namespace {
         return limit;
     }
 
-    int windowSameButtonLateLimit(size_t targetIndex) {
+    int windowSamePlayerLateLimit(size_t targetIndex) {
         auto const& target = g_windowInputs[targetIndex];
         int limit = configuredWindowScanRadius();
 
         for (size_t i = targetIndex + 1; i < g_windowInputs.size(); ++i) {
             auto const& next = g_windowInputs[i];
-            if (next.button == target.button && next.player2 == target.player2) {
+            if (next.player2 == target.player2) {
                 const int64_t available = static_cast<int64_t>(next.frame) -
                     static_cast<int64_t>(target.frame) - 1;
                 limit = std::min(limit, static_cast<int>(std::max<int64_t>(0, available)));
@@ -845,8 +845,8 @@ namespace {
 
         const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
         const auto& target = g_windowInputs[targetIndex];
-        g_windowEarlyMax = windowSameButtonEarlyLimit(targetIndex);
-        g_windowLateMax = windowSameButtonLateLimit(targetIndex);
+        g_windowEarlyMax = windowSamePlayerEarlyLimit(targetIndex);
+        g_windowLateMax = windowSamePlayerLateLimit(targetIndex);
         g_windowSearchSide = 0;
         g_windowSearchMax = 0;
         g_windowLinearOffsets.clear();

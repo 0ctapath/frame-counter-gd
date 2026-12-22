@@ -84,7 +84,7 @@ namespace {
         bool valid = true;
     };
 
-    enum class WindowScanPhase { Idle, Reference, Candidate };
+    enum class WindowScanPhase { Idle, Reference, Candidate, Failed, Done };
 
     std::vector<framehud::ReplayEvent> g_playbackInputs;
     std::vector<framehud::ReplayEvent> g_windowInputs;

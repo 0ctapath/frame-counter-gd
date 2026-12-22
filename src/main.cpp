@@ -127,6 +127,9 @@ namespace {
     bool g_analyzingWindows = false;
     bool g_windowRestartPending = false;
     bool g_windowBatchTick = false;
+    // Real-time accumulator: analysis advances only for elapsed wall-clock time.
+    double g_windowScanAccumulator = 0.0;
+    size_t g_windowSkippedBeforeStartPos = 0;
     bool g_windowReferencePass = false;
     bool g_windowCandidateFromCheckpoint = false;
     bool g_windowCandidateFallbackUsed = false;
@@ -615,6 +618,7 @@ namespace {
 
     void resetWindowReplayToSpawn(PlayLayer* layer) {
         if (!layer) return;
+        g_windowScanAccumulator = 0.0;
         releaseHeldButtons(layer);
         g_startingReplay = true;
         layer->resetLevel();
@@ -748,6 +752,22 @@ namespace {
         size_t cappedCount = 0;
         size_t estimatedCount = 0;
         size_t totalWindow = 0;
+        const size_t importedPressCount = static_cast<size_t>(std::count_if(
+            g_replay.inputs.begin(), g_replay.inputs.end(),
+            [](framehud::ReplayEvent const& input) { return input.down; }
+        ));
+        const size_t importedReleaseCount = g_replay.inputs.size() - importedPressCount;
+        std::string eventPreview;
+        const size_t previewCount = std::min<size_t>(g_windowTargets.size(), 10);
+        for (size_t i = 0; i < previewCount; ++i) {
+            const auto& event = g_windowInputs[g_windowTargets[i]];
+            if (!eventPreview.empty()) eventPreview += ", ";
+            eventPreview += fmt::format("{}@{}F", event.down ? "P" : "R", event.frame);
+        }
+        if (g_windowTargets.size() > previewCount) {
+            eventPreview += fmt::format(", +{} more", g_windowTargets.size() - previewCount);
+        }
+        if (eventPreview.empty()) eventPreview = "none";
 
         for (auto const& result : g_windowResults) {
             if (result.down) ++pressCount;
@@ -777,11 +797,13 @@ namespace {
         for (auto const& result : g_windowResults) if (result.estimated) ++estimatedCount;
 
         std::string report = fmt::format(
-            "Profile: {}{}\nValidation: {} | Range: +/-{} at 240 TPS\nInputs {} ({}P/{}R) | baseline failed {}\nVALID TIMING POSITIONS\n",
+            "Profile: {}{}\nValidation: {} | Range: +/-{} at 240 TPS\nImported: {} events ({}P/{}R); before StartPos: {}\nAt StartPos: {} events; targets: {} | completed: {} ({}P/{}R); baseline failed {}\nTargets: {}\nVALID TIMING POSITIONS\n",
             profile,
             profile == "Accurate" ? " (all offsets tested)" : (profile == "Fast" ? " (coarse estimate)" : " (edge estimate)"),
             validationLabel, configuredWindowScanRadius(),
-            g_windowResults.size(), pressCount, releaseCount, noBaseline
+            g_replay.inputs.size(), importedPressCount, importedReleaseCount, g_windowSkippedBeforeStartPos,
+            g_windowInputs.size(), g_windowTargets.size(), g_windowResults.size(),
+            pressCount, releaseCount, noBaseline, eventPreview
         );
 
         // Four compact bins per row keep the OK button inside the popup.
@@ -841,6 +863,7 @@ namespace {
     void beginFrameWindowCandidate(PlayLayer* layer) {
         if (!g_analyzingWindows || !layer ||
             g_windowTargetCursor >= g_windowTargets.size()) return;
+        g_windowScanAccumulator = 0.0;
 
         const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
         if (targetIndex >= g_windowInputs.size()) {
@@ -1238,6 +1261,7 @@ namespace {
 
     void beginFrameWindowReferencePass(PlayLayer* layer) {
         if (!layer) return;
+        g_windowScanAccumulator = 0.0;
         g_startingReplay = true;
         layer->resetLevel();
         g_startingReplay = false;
@@ -1458,11 +1482,13 @@ namespace {
 
         g_windowInputs.clear();
         g_windowInitialHeld = {};
+        g_windowSkippedBeforeStartPos = 0;
         const bool twoPlayerLevel =
             layer->m_levelSettings && layer->m_levelSettings->m_twoPlayerMode;
 
         for (auto const& input : g_replay.inputs) {
             if (fullLevelTimeline && input.frame < selectedStartOffset) {
+                ++g_windowSkippedBeforeStartPos;
                 const size_t player = input.player2 && twoPlayerLevel ? 1 : 0;
                 const int button = std::clamp<int>(input.button, 1, 3);
                 g_windowInitialHeld[player][button] = input.down;
@@ -1816,27 +1842,37 @@ class $modify(FrameHUDBaseLayer, GJBaseGameLayer) {
         auto layer = g_activePlayLayer;
         if (layer && static_cast<GJBaseGameLayer*>(layer) == this &&
             g_analyzingWindows && !layer->m_isPaused && !g_windowBatchTick) {
-            double budgetMs = Mod::get()->getSettingValue<double>("window-scan-budget-ms");
-            budgetMs = std::clamp(budgetMs, 2.0, 16.0);
-            const auto startTime = std::chrono::steady_clock::now();
+            // Run only the number of 240 TPS physics steps represented by this
+            // rendered frame's elapsed time. The old CPU-time budget could run
+            // hundreds of simulation frames between draws on a fast computer.
+            constexpr double stepSeconds = 1.0 / 240.0;
+            const double elapsedSeconds = std::clamp(static_cast<double>(dt), 0.0, 0.1);
+            g_windowScanAccumulator = std::min(
+                g_windowScanAccumulator + elapsedSeconds, 0.25
+            );
+            const auto maxStepsSetting =
+                Mod::get()->getSettingValue<int64_t>("window-scan-steps-per-frame");
+            const int maxSteps = static_cast<int>(
+                std::clamp<int64_t>(maxStepsSetting, 1, 16)
+            );
 
-            do {
+            int steps = 0;
+            while (g_windowScanAccumulator + 1e-9 >= stepSeconds && steps < maxSteps) {
                 g_windowBatchTick = true;
-                GJBaseGameLayer::update(1.0f / 240.0f);
+                GJBaseGameLayer::update(static_cast<float>(stepSeconds));
                 g_windowBatchTick = false;
+                g_windowScanAccumulator = std::max(
+                    0.0, g_windowScanAccumulator - stepSeconds
+                );
 
                 afterWindowTick(layer);
                 if (g_windowRestartPending) {
                     advanceFrameWindowAnalysis(layer);
                 }
 
-                const double elapsedMs = std::chrono::duration<double, std::milli>(
-                    std::chrono::steady_clock::now() - startTime
-                ).count();
-                if (elapsedMs >= budgetMs || !g_analyzingWindows || layer->m_isPaused) {
-                    break;
-                }
-            } while (true);
+                ++steps;
+                if (!g_analyzingWindows || layer->m_isPaused) break;
+            }
             return;
         }
 

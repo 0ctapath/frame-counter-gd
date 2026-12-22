@@ -1,4 +1,4 @@
-# FrameHUD v0.7.0 (Geode / Windows / GD 2.2091)
+# FrameHUD v0.8.0 (Geode / Windows / GD 2.2091)
 
 FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 
@@ -12,16 +12,16 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 - Schedules replay events using GD's integer simulation tick counter at the recording TPS (the HUD TPS setting does not affect playback).
 - Supports classic-mode editor StartPos playback by calculating the StartPos time offset, anchoring to the spawn tick, seeking past earlier events, and restoring buttons held at the spawn point.
 - Replays the macro once to establish a reference path, then tests timing shifts for each selected input using fixed 240 TPS simulation batches.
-- Provides three scan profiles: **Accurate** replays every candidate from the selected StartPos and tests every offset (does not trust player-only checkpoint matching); **Balanced** uses verified checkpoints with exponential/binary edge search; **Fast** uses wider probe strides and can miss isolated valid positions.
+- Provides three scan profiles: **Accurate** replays every candidate from the selected StartPos and tests every offset; **Balanced** uses verified checkpoints with exponential/binary edge search; **Fast** uses wider probe strides and can miss isolated valid positions. Accurate does not trust player-only checkpoint matching.
 - The timing search radius is configurable from ±1 to ±12 positions (default ±12). The recorded timing is included when it survives.
-- Counts press/click events by default; release events are optional. Each candidate is validated through the next **3 macro input events** by default (presses and releases), plus a 16-frame physics tail. The event count and fallback validation-frame horizon are configurable.
-- Balanced/Fast can use checkpoints with restored-player-state verification when Fast Checkpoint Restore is enabled. Accurate always replays each candidate from the selected StartPos. A failed checkpoint trial falls back to replay from the selected StartPos; a reference-path mismatch or failed original timing aborts rather than silently reporting an unreliable result.
+- Counts press/click events by default; release events are optional. By default, Accurate validates a shifted event through level completion (or until death). This is much slower than a short local trial but prevents a click from being counted as safe merely because the next few inputs passed. A configurable next-event or fixed-frame horizon is available when full-level validation is disabled.
+- Balanced/Fast can use checkpoints with restored-player-state verification when Fast Checkpoint Restore is enabled. Accurate always replays each candidate from the selected StartPos and compares player position, both velocity components, rotation, game mode, gravity, grounding, slope, dash, and buffered-input state against the reference before the shifted event. A reference-path mismatch or failed original timing aborts rather than silently reporting an unreliable result.
 - Simulates real fixed 240 TPS game updates in batches under a configurable per-rendered-frame time budget. It does not use a global scheduler speedhack.
-- Displays a histogram using the total number of valid timing positions: `0F` = none, `1F` = one, `2F` = two, and so on. Balanced/Fast results are explicitly marked as edge estimates; Accurate reports the contiguous valid window containing the original timing, exhaustively testing the selected search radius.
+- Displays a histogram using the total number of valid timing positions: `0F` = none, `1F` = one, `2F` = two, and so on. Balanced/Fast results are explicitly marked as edge estimates; Accurate reports the contiguous valid window containing the original timing after exhaustive testing of the selected search radius.
 
 **Current UI scope:** this milestone has a compact results histogram and pause-menu settings entry. It does not yet draw per-input circles or world markers, provide editable per-input rows/timeline, or play tightness-based sounds; those are separate UI features to add after the scan results are validated.
 
-**Important:** `RESULTS` opens the latest frame-window histogram (or replay spacing statistics before a scan); use `ANALYZE` to run a scan. Each result moves one press (or release, when enabled) while all other macro events retain their recorded timing. The scan respects the neighboring event for the same button and player. By default, each trial replays the following three macro input events before judging survival, then simulates a 16-frame tail; the fallback horizon is configurable. `0F` means the original timing has no valid tested position; `1F` means one contiguous position; `2F` means two contiguous positions. Accurate is exhaustive only within the configured search radius and reports the contiguous window containing the original timing. Balanced and Fast are edge estimates. These are local survivability measurements, not a mathematical proof of all possible timings.
+**Important:** `RESULTS` opens the latest frame-window histogram (or replay spacing statistics before a scan); use `ANALYZE` to run a scan. Each result moves one press (or release, when enabled) while all other macro events retain their recorded timing. The scan respects the neighboring event for the same button and player. By default, each Accurate trial runs until the level completes or the player dies. Set **Validate Until Level End** off to use the configurable next-event or fixed-frame horizon instead. `0F` means the original timing has no valid tested position; `1F` means one contiguous position; `2F` means two contiguous positions. Accurate is exhaustive only within the configured search radius and reports the contiguous window containing the original timing. Balanced and Fast are edge estimates. These are local survivability measurements, not a mathematical proof of all possible timings.
 
 ## Supported replay data
 
@@ -52,7 +52,7 @@ Compact array events may be `[frame, button, down]` or `[frame, button, player2,
 4. Check that the selected replay belongs to the level currently open.
 5. Select **PLAY**. FrameHUD closes the pause menu, restarts at the currently selected editor StartPos (if any), aligns the replay to that position, and begins injecting the remaining inputs.
 6. Pause again and select **STOP** to stop playback, or **STATS** to see event counts and press spacing.
-7. Select **ANALYZE** to run the frame-window analyzer. Use normal mode (not practice mode) and the same selected StartPos used for playback. In Geode settings, choose **Accurate**, **Balanced**, or **Fast**, set the search radius (default ±12), and decide whether to count releases. Accurate is the recommended correctness profile: it replays every candidate from the selected StartPos and checks every offset. Balanced/Fast may use verified checkpoints; Fast uses wider strides. The analyzer normally validates the next **3 macro input events** after each shifted input (not just the next release), followed by a 16-frame physics tail. The validation event count is configurable; set it to 0 to use the Validation Frames horizon instead. The fixed 240 TPS scan uses **Scan Time Budget** to control work per rendered frame. Select **CANCEL** from the pause menu to stop analysis.
+7. Select **ANALYZE** to run the frame-window analyzer. Use normal mode (not practice mode) and the same selected StartPos used for playback. In Geode settings, choose **Accurate**, **Balanced**, or **Fast**, set the search radius, and decide whether to count releases. Accurate is the recommended correctness profile: it replays every candidate from the selected StartPos and, by default, continues until level completion or death. This is slower but tests the actual later outcome. Turn **Validate Until Level End** off to use the configurable following-event or fixed-frame horizon instead. Balanced/Fast may use verified checkpoints; Fast uses wider strides. The fixed 240 TPS scan uses **Scan Time Budget** to control work per rendered frame. Select **CANCEL** from the pause menu to stop analysis.
 
 Use playback only with a replay made for the same level and compatible game conditions. FrameHUD does not currently validate the level ID/name against the open level, reproduce random seeds, or correct physics differences. Nondeterministic triggers, physics bypass differences, and version mismatches can make playback diverge.
 
@@ -101,7 +101,7 @@ Remove-Item -Recurse -Force .\build -ErrorAction SilentlyContinue
 geode build --ninja
 ```
 
-A successful build should produce a `.geode` package in the build output folder. The v0.7.0 checkpoint and batched-simulation engine needs a fresh local Windows build and in-game validation.
+A successful build should produce a `.geode` package in the build output folder. The v0.8.0 checkpoint and batched-simulation engine needs a fresh local Windows build and in-game validation.
 
 ## Current limitations / next milestone
 

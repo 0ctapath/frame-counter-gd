@@ -5,7 +5,7 @@
     },
     "id": "example.framehud",
     "name": "FrameHUD",
-    "version": "v0.8.0",
+    "version": "v0.8.1",
     "developer": "FrameHUD Project",
     "description": "Geometry Dash frame HUD, replay playback, and full-horizon frame-window analysis.",
     "tags": [
@@ -51,23 +51,11 @@
             "min": 10,
             "max": 120
         },
-        "window-scan-budget-ms": {
-            "name": "Scan Time Budget",
-            "description": "Maximum time spent simulating per rendered frame. Higher values finish sooner but can make Geometry Dash less responsive.",
-            "type": "float",
-            "default": 14,
-            "min": 2,
-            "max": 20,
-            "control": {
-                "slider": true,
-                "slider-step": 1
-            }
-        },
         "window-fast-scan": {
             "name": "Skip Visual Updates During Scan",
-            "description": "Skips visibility culling during analysis batches. This does not change physics or input timing.",
+            "description": "Skip visibility updates during analysis physics steps. Off by default so the scene stays visually up to date while scanning.",
             "type": "bool",
-            "default": true
+            "default": false
         },
         "ticks-per-second": {
             "name": "Ticks Per Second",
@@ -123,6 +111,14 @@
             "default": 6,
             "min": 1,
             "max": 12
+        },
+        "window-scan-steps-per-frame": {
+            "name": "Maximum Physics Steps Per Render",
+            "description": "Caps catch-up physics steps during scanning. At 60 FPS the analyzer normally uses about four 240 TPS steps per rendered frame, leaving time for drawing.",
+            "type": "int",
+            "default": 8,
+            "min": 1,
+            "max": 16
         }
     }
 }

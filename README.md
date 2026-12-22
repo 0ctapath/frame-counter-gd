@@ -1,4 +1,4 @@
-# FrameHUD v0.8.0 (Geode / Windows / GD 2.2091)
+# FrameHUD v0.8.1 (Geode / Windows / GD 2.2091)
 
 FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 
@@ -16,7 +16,7 @@ FrameHUD is a Geometry Dash HUD and replay utility prototype for Windows.
 - The timing search radius is configurable from ±1 to ±12 positions (default ±6). The recorded timing is included when it survives.
 - Counts press/click events by default; release events are optional. By default, Accurate validates a shifted event through level completion (or until death). This is much slower than a short local trial but prevents a click from being counted as safe merely because the next few inputs passed. A configurable next-event or fixed-frame horizon is available when full-level validation is disabled.
 - Balanced/Fast can use checkpoints with restored-player-state verification when Fast Checkpoint Restore is enabled. Accurate always replays each candidate from the selected StartPos and compares player position, both velocity components, rotation, game mode, gravity, grounding, slope, dash, and buffered-input state against the reference before the shifted event. A reference-path mismatch or failed original timing aborts rather than silently reporting an unreliable result.
-- Simulates real fixed 240 TPS game updates in batches under a configurable per-rendered-frame time budget. It does not use a global scheduler speedhack.
+- Simulates fixed 240 TPS game updates in step with elapsed real time. At 60 FPS it normally runs about four physics steps per rendered frame, so the scan no longer races ahead according to CPU speed. A maximum-steps cap limits catch-up work, and visibility updates remain enabled by default to keep the scene current.
 - Displays a histogram using the total number of valid timing positions: `0F` = none, `1F` = one, `2F` = two, and so on. Balanced/Fast results are explicitly marked as edge estimates; Accurate reports the contiguous valid window containing the original timing after exhaustive testing of the selected search radius.
 
 **Current UI scope:** this milestone has a compact results histogram and pause-menu settings entry. It does not yet draw per-input circles or world markers, provide editable per-input rows/timeline, or play tightness-based sounds; those are separate UI features to add after the scan results are validated.

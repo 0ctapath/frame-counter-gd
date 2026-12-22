@@ -52,12 +52,6 @@
             "min": 1,
             "max": 12
         },
-        "window-count-releases": {
-            "name": "Count Releases",
-            "description": "Off (default): count press/click events only, like most frame-window counters. Enable to analyze release events too.",
-            "type": "bool",
-            "default": false
-        },
         "window-fast-restore": {
             "name": "Fast Checkpoint Restore",
             "description": "Balanced/Fast may restore verified checkpoints. Accurate always replays each candidate from the selected StartPos for stronger state fidelity.",
@@ -117,6 +111,12 @@
             "default": 120,
             "min": 1,
             "max": 720
+        },
+        "window-include-releases": {
+            "name": "Include Release Events",
+            "description": "Off (default): count press/click events only, like most frame-window counters. Enable to analyze release events too.",
+            "type": "bool",
+            "default": false
         }
     }
 }

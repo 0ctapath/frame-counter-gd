@@ -33,14 +33,6 @@
             "type": "title",
             "name": "Frame Window Analyzer"
         },
-        "window-scan-radius": {
-            "name": "Maximum Window Radius",
-            "description": "Maximum number of 240 TPS timing positions tested before and after each input. ±12 can produce up to 25 tested positions including the recorded timing.",
-            "type": "int",
-            "default": 12,
-            "min": 1,
-            "max": 12
-        },
         "window-fast-restore": {
             "name": "Fast Checkpoint Restore",
             "description": "Balanced/Fast may restore verified checkpoints. Accurate always replays each candidate from the selected StartPos for stronger state fidelity.",
@@ -123,6 +115,14 @@
             "description": "Strongest test: each shifted input is replayed through level completion, or until death. Disable to use Validation Events or Validation Frames as a shorter local horizon. Accurate mode starts every candidate from the selected StartPos.",
             "type": "bool",
             "default": true
+        },
+        "window-scan-radius-v2": {
+            "name": "Maximum Window Radius",
+            "description": "Number of 240 TPS timing positions tested before and after each press. Default ±6 tests up to 13 positions including the recorded timing.",
+            "type": "int",
+            "default": 6,
+            "min": 1,
+            "max": 12
         }
     }
 }

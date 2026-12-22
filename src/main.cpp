@@ -834,7 +834,8 @@ namespace {
                 return checkpoint.valid && checkpoint.object;
             }
         );
-        if (!anyValidCheckpoint && g_windowTargetCursor > 0) {
+        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        if (fastRestore && !anyValidCheckpoint && g_windowTargetCursor > 0) {
             abortFrameWindowAnalysis(
                 layer,
                 "All saved checkpoints failed reference verification. The analyzer stopped rather than falling back to repeated full replays and producing a very slow scan."
@@ -1089,7 +1090,8 @@ namespace {
         if (!g_analyzingWindows || !layer ||
             g_windowScanPhase != WindowScanPhase::Reference) return;
 
-        if (g_windowCheckpoints.empty()) {
+        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        if (fastRestore && g_windowCheckpoints.empty()) {
             abortFrameWindowAnalysis(
                 layer,
                 "Geometry Dash did not create any reusable checkpoints during the reference replay. The fast scanner stopped instead of replaying the full StartPos for every input."

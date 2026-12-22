@@ -1593,17 +1593,19 @@ class $modify(FrameHUDPauseLayer, PauseLayer) {
             0.55f
         );
         auto windowsSprite = ButtonSprite::create(
-            g_analyzingWindows ? "CANCEL" : "WINDOWS",
+            g_analyzingWindows ? "CANCEL" : "ANALYZE",
             "goldFont.fnt",
             g_analyzingWindows ? "GJ_button_06.png" : "GJ_button_01.png",
             0.48f
         );
-        auto statsSprite = ButtonSprite::create("STATS", "goldFont.fnt", "GJ_button_01.png", 0.55f);
+        auto statsSprite = ButtonSprite::create("RESULTS", "goldFont.fnt", "GJ_button_01.png", 0.50f);
+        auto settingsSprite = ButtonSprite::create("SETTINGS", "goldFont.fnt", "GJ_button_01.png", 0.46f);
 
         if (importSprite) importSprite->setScale(0.46f);
         if (playSprite) playSprite->setScale(0.46f);
         if (windowsSprite) windowsSprite->setScale(0.46f);
         if (statsSprite) statsSprite->setScale(0.46f);
+        if (settingsSprite) settingsSprite->setScale(0.46f);
 
         auto importItem = importSprite ? CCMenuItemExt::createSpriteExtra(
             importSprite, [](CCMenuItemSpriteExtra*) { importReplayFile(); }
@@ -1640,24 +1642,36 @@ class $modify(FrameHUDPauseLayer, PauseLayer) {
             }
         ) : nullptr;
         auto statsItem = statsSprite ? CCMenuItemExt::createSpriteExtra(
-            statsSprite, [](CCMenuItemSpriteExtra*) { showReplayStats(); }
+            statsSprite, [](CCMenuItemSpriteExtra*) {
+                if (!g_windowResults.empty()) showFrameWindowResults();
+                else showReplayStats();
+            }
+        ) : nullptr;
+        auto settingsItem = settingsSprite ? CCMenuItemExt::createSpriteExtra(
+            settingsSprite, [](CCMenuItemSpriteExtra*) {
+                geode::openSettingsPopup(Mod::get(), true);
+            }
         ) : nullptr;
 
         if (importItem) {
-            importItem->setPosition({-165.f, 0.f});
+            importItem->setPosition({-190.f, 0.f});
             menu->addChild(importItem);
         }
         if (playItem) {
-            playItem->setPosition({-55.f, 0.f});
+            playItem->setPosition({-95.f, 0.f});
             menu->addChild(playItem);
         }
         if (windowsItem) {
-            windowsItem->setPosition({55.f, 0.f});
+            windowsItem->setPosition({0.f, 0.f});
             menu->addChild(windowsItem);
         }
         if (statsItem) {
-            statsItem->setPosition({165.f, 0.f});
+            statsItem->setPosition({95.f, 0.f});
             menu->addChild(statsItem);
+        }
+        if (settingsItem) {
+            settingsItem->setPosition({190.f, 0.f});
+            menu->addChild(settingsItem);
         }
 
         this->addChild(menu, 1002);

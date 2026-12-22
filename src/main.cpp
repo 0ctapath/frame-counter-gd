@@ -1196,6 +1196,12 @@ namespace {
         g_windowReferenceCompletionFrame = static_cast<uint64_t>(std::max<long long>(
             0, std::llround(g_windowCurrentFrameFloat)
         ));
+        if (g_windowReferenceCompleted) {
+            g_windowReferenceEndFrame = std::max(
+                g_windowReferenceEndFrame,
+                g_windowReferenceCompletionFrame + FRAME_WINDOW_VALIDATION_TAIL
+            );
+        }
 
         const bool fastRestore = configuredFastWindowRestore();
         if (fastRestore && g_windowCheckpoints.empty()) {

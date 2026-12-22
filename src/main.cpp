@@ -46,7 +46,7 @@ namespace {
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
 
     constexpr int FRAME_WINDOW_MAX_SCAN_RADIUS = 12;
-    constexpr int FRAME_WINDOW_VALIDATION_TAIL = 2;
+    constexpr int FRAME_WINDOW_VALIDATION_TAIL = 16;
     constexpr int FRAME_WINDOW_FINAL_TAIL = 16;
 
     int configuredWindowScanRadius() {
@@ -58,6 +58,24 @@ namespace {
         const auto value = Mod::get()->getSettingValue<std::string>("window-scan-profile");
         if (value == "Accurate" || value == "Fast") return value;
         return "Balanced";
+    }
+
+    int configuredWindowValidationEvents() {
+        const auto value = Mod::get()->getSettingValue<int64_t>("window-validation-events");
+        return static_cast<int>(std::clamp<int64_t>(value, 0, 20));
+    }
+
+    int configuredWindowValidationFrames() {
+        const auto value = Mod::get()->getSettingValue<int64_t>("window-validation-frames");
+        return static_cast<int>(std::clamp<int64_t>(value, 1, 720));
+    }
+
+    bool configuredFastWindowRestore() {
+        // Accurate mode deliberately replays every candidate from the selected
+        // StartPos. Player-only checkpoint verification cannot prove all hidden
+        // object/trigger state is identical.
+        return configuredWindowScanProfile() != "Accurate" &&
+            Mod::get()->getSettingValue<bool>("window-fast-restore");
     }
 
     struct FrameWindowResult {
@@ -111,6 +129,8 @@ namespace {
     WindowScanPhase g_windowScanPhase = WindowScanPhase::Idle;
 
     size_t g_windowTargetCursor = 0;
+    size_t g_windowCandidatePlaybackIndex = std::numeric_limits<size_t>::max();
+    std::vector<bool> g_windowAccurateOffsetResults;
     size_t g_windowChosenCheckpoint = 0;
     bool g_windowHasChosenCheckpoint = false;
     std::vector<size_t> g_windowTargets;
@@ -586,7 +606,7 @@ namespace {
         g_windowCandidateStartFrame = checkpoint.frame;
     }
 
-    int windowSamePlayerEarlyLimit(size_t targetIndex) {
+    int windowSameButtonEarlyLimit(size_t targetIndex) {
         auto const& target = g_windowInputs[targetIndex];
         int limit = std::min<int>(
             configuredWindowScanRadius(),
@@ -595,7 +615,7 @@ namespace {
 
         for (size_t i = targetIndex; i-- > 0;) {
             auto const& previous = g_windowInputs[i];
-            if (previous.player2 == target.player2) {
+            if (previous.button == target.button && previous.player2 == target.player2) {
                 const int64_t available = static_cast<int64_t>(target.frame) -
                     static_cast<int64_t>(previous.frame) - 1;
                 limit = std::min(limit, static_cast<int>(std::max<int64_t>(0, available)));
@@ -605,13 +625,13 @@ namespace {
         return limit;
     }
 
-    int windowSamePlayerLateLimit(size_t targetIndex) {
+    int windowSameButtonLateLimit(size_t targetIndex) {
         auto const& target = g_windowInputs[targetIndex];
         int limit = configuredWindowScanRadius();
 
         for (size_t i = targetIndex + 1; i < g_windowInputs.size(); ++i) {
             auto const& next = g_windowInputs[i];
-            if (next.player2 == target.player2) {
+            if (next.button == target.button && next.player2 == target.player2) {
                 const int64_t available = static_cast<int64_t>(next.frame) -
                     static_cast<int64_t>(target.frame) - 1;
                 limit = std::min(limit, static_cast<int>(std::max<int64_t>(0, available)));
@@ -626,28 +646,29 @@ namespace {
     }
 
     uint64_t windowCandidateEndFrame(size_t targetIndex, uint64_t shiftedFrame) {
-        auto const& target = g_windowInputs[targetIndex];
-        const bool twoPlayer = g_activePlayLayer &&
-            g_activePlayLayer->m_levelSettings &&
-            g_activePlayLayer->m_levelSettings->m_twoPlayerMode;
-        const bool targetPlayer2 = target.player2 && twoPlayer;
+        const int requestedEvents = configuredWindowValidationEvents();
+        const size_t remainingEvents = g_windowInputs.size() - targetIndex - 1;
+        const size_t eventsToValidate = std::min(
+            static_cast<size_t>(requestedEvents), remainingEvents
+        );
 
-        const bool checkPastNextInput = Mod::get()->getSettingValue<bool>("window-check-past-next-input");
-        for (size_t i = targetIndex + 1; i < g_windowInputs.size(); ++i) {
-            const auto& next = g_windowInputs[i];
-            const bool nextPlayer2 = next.player2 && twoPlayer;
-            if (nextPlayer2 == targetPlayer2) {
-                const uint64_t endFrame = checkPastNextInput
-                    ? next.frame + FRAME_WINDOW_VALIDATION_TAIL
-                    : shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL;
-                return std::max<uint64_t>(shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL, endFrame);
-            }
+        uint64_t endFrame = 0;
+        if (eventsToValidate > 0) {
+            // Validate the changed input through several subsequent original
+            // macro events, not merely through the next release. Then allow a
+            // short physics tail so delayed collisions can occur.
+            const size_t lastRequired = targetIndex + eventsToValidate;
+            endFrame = std::max(
+                shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL,
+                g_windowInputs[lastRequired].frame + FRAME_WINDOW_VALIDATION_TAIL
+            );
+        } else {
+            // When no later input is requested (or the selected event is the
+            // final macro event), use a fixed tick horizon after the candidate.
+            endFrame = shiftedFrame + static_cast<uint64_t>(configuredWindowValidationFrames());
         }
 
-        const uint64_t endFrame = checkPastNextInput
-            ? g_windowReferenceEndFrame
-            : shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL;
-        return std::max<uint64_t>(shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL, endFrame);
+        return std::min(endFrame, g_windowReferenceEndFrame);
     }
 
     void finishFrameWindowCandidate(PlayLayer* layer, bool success) {
@@ -775,15 +796,30 @@ namespace {
         g_windowShiftedFrame = shiftedFrame;
         g_windowCandidateEndFrame = windowCandidateEndFrame(targetIndex, shiftedFrame);
 
-        g_playbackInputs = g_windowInputs;
-        g_playbackInputs[targetIndex].frame = shiftedFrame;
-        std::stable_sort(
-            g_playbackInputs.begin(), g_playbackInputs.end(),
-            [](auto const& a, auto const& b) { return a.frame < b.frame; }
-        );
+        // Sort an index schedule so we retain the exact playback slot of the
+        // shifted target. "Reached shift" is set only when that target event is
+        // actually injected, never merely because the clock passed its frame.
+        std::vector<size_t> playbackOrder(g_windowInputs.size());
+        for (size_t i = 0; i < playbackOrder.size(); ++i) playbackOrder[i] = i;
+        std::stable_sort(playbackOrder.begin(), playbackOrder.end(), [&](size_t a, size_t b) {
+            const uint64_t frameA = a == targetIndex ? shiftedFrame : g_windowInputs[a].frame;
+            const uint64_t frameB = b == targetIndex ? shiftedFrame : g_windowInputs[b].frame;
+            return frameA < frameB;
+        });
+        g_playbackInputs.clear();
+        g_playbackInputs.reserve(playbackOrder.size());
+        g_windowCandidatePlaybackIndex = std::numeric_limits<size_t>::max();
+        for (size_t sourceIndex : playbackOrder) {
+            auto event = g_windowInputs[sourceIndex];
+            if (sourceIndex == targetIndex) {
+                event.frame = shiftedFrame;
+                g_windowCandidatePlaybackIndex = g_playbackInputs.size();
+            }
+            g_playbackInputs.push_back(event);
+        }
 
         bool restoredCheckpoint = false;
-        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        const bool fastRestore = configuredFastWindowRestore();
         if (fastRestore && g_windowHasChosenCheckpoint &&
             g_windowChosenCheckpoint < g_windowCheckpoints.size()) {
             auto const& checkpoint = g_windowCheckpoints[g_windowChosenCheckpoint];
@@ -834,7 +870,7 @@ namespace {
                 return checkpoint.valid && checkpoint.object;
             }
         );
-        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        const bool fastRestore = configuredFastWindowRestore();
         if (fastRestore && !anyValidCheckpoint && g_windowTargetCursor > 0) {
             abortFrameWindowAnalysis(
                 layer,
@@ -845,12 +881,13 @@ namespace {
 
         const size_t targetIndex = g_windowTargets[g_windowTargetCursor];
         const auto& target = g_windowInputs[targetIndex];
-        g_windowEarlyMax = windowSamePlayerEarlyLimit(targetIndex);
-        g_windowLateMax = windowSamePlayerLateLimit(targetIndex);
+        g_windowEarlyMax = windowSameButtonEarlyLimit(targetIndex);
+        g_windowLateMax = windowSameButtonLateLimit(targetIndex);
         g_windowSearchSide = 0;
         g_windowSearchMax = 0;
         g_windowLinearOffsets.clear();
         g_windowLinearCursor = 0;
+        g_windowAccurateOffsetResults.clear();
         g_windowLastGood = 0;
         g_windowFirstBad = -1;
         g_windowProbe = 0;
@@ -951,14 +988,10 @@ namespace {
         // replay, count all nearby offsets. Some macros can have a valid
         // shifted timing even when their imported timestamp itself is invalid.
         if (g_windowSearchSide == 2) {
-            if (success) {
-                ++g_windowResults.back().width;
-                const int testedOffset = g_windowLinearOffsets[g_windowLinearCursor];
-                if (testedOffset == -g_windowEarlyMax && g_windowEarlyMax > 0) {
-                    g_windowResults.back().cappedEarly = true;
-                }
-                if (testedOffset == g_windowLateMax && g_windowLateMax > 0) {
-                    g_windowResults.back().cappedLate = true;
+            if (success && configuredWindowScanProfile() == "Accurate") {
+                const int index = g_windowCandidateOffset + g_windowEarlyMax;
+                if (index >= 0 && static_cast<size_t>(index) < g_windowAccurateOffsetResults.size()) {
+                    g_windowAccurateOffsetResults[static_cast<size_t>(index)] = true;
                 }
             }
             ++g_windowLinearCursor;
@@ -966,6 +999,30 @@ namespace {
                 g_windowCandidateOffset = g_windowLinearOffsets[g_windowLinearCursor];
                 beginFrameWindowCandidate(layer);
                 return;
+            }
+
+            if (configuredWindowScanProfile() == "Accurate" && !g_windowResults.empty()) {
+                auto& result = g_windowResults.back();
+                result.earlyFrames = 0;
+                result.lateFrames = 0;
+                // Report the contiguous valid window containing the recorded
+                // timing. Isolated valid offsets beyond a failed tick do not
+                // inflate the primary frame-window count.
+                for (int offset = 1; offset <= g_windowEarlyMax; ++offset) {
+                    const size_t index = static_cast<size_t>(g_windowEarlyMax - offset);
+                    if (index >= g_windowAccurateOffsetResults.size() || !g_windowAccurateOffsetResults[index]) break;
+                    ++result.earlyFrames;
+                }
+                for (int offset = 1; offset <= g_windowLateMax; ++offset) {
+                    const size_t index = static_cast<size_t>(g_windowEarlyMax + offset);
+                    if (index >= g_windowAccurateOffsetResults.size() || !g_windowAccurateOffsetResults[index]) break;
+                    ++result.lateFrames;
+                }
+                result.width = result.earlyFrames + result.lateFrames + 1;
+                result.cappedEarly = g_windowEarlyMax > 0 && result.earlyFrames == g_windowEarlyMax &&
+                    g_windowAccurateOffsetResults.front();
+                result.cappedLate = g_windowLateMax > 0 && result.lateFrames == g_windowLateMax &&
+                    g_windowAccurateOffsetResults.back();
             }
 
             ++g_windowTargetCursor;
@@ -998,26 +1055,13 @@ namespace {
 
             g_windowResults.push_back(result);
             if (!success) {
-                auto& failedBaseline = g_windowResults.back();
-                failedBaseline.width = 0;
-                g_windowLinearOffsets.clear();
-                g_windowLinearCursor = 0;
-                for (int offset = -g_windowEarlyMax; offset < 0; ++offset) {
-                    g_windowLinearOffsets.push_back(offset);
-                }
-                for (int offset = 1; offset <= g_windowLateMax; ++offset) {
-                    g_windowLinearOffsets.push_back(offset);
-                }
-
-                if (g_windowLinearOffsets.empty()) {
-                    ++g_windowTargetCursor;
-                    startWindowTarget(layer);
-                    return;
-                }
-
-                g_windowSearchSide = 2;
-                g_windowCandidateOffset = g_windowLinearOffsets.front();
-                beginFrameWindowCandidate(layer);
+                abortFrameWindowAnalysis(
+                    layer,
+                    fmt::format(
+                        "The original timing for input {} did not survive its validation horizon. The imported replay or level state is not reproducing reliably, so FrameHUD stopped instead of counting shifted timings as a valid window.",
+                        targetIndex + 1
+                    )
+                );
                 return;
             }
 
@@ -1027,6 +1071,10 @@ namespace {
                 auto& exactResult = g_windowResults.back();
                 exactResult.width = 1; // the recorded timing survived
                 exactResult.estimated = false;
+                g_windowAccurateOffsetResults.assign(
+                    static_cast<size_t>(g_windowEarlyMax + g_windowLateMax + 1), false
+                );
+                g_windowAccurateOffsetResults[static_cast<size_t>(g_windowEarlyMax)] = true;
                 g_windowLinearOffsets.clear();
                 g_windowLinearCursor = 0;
                 for (int offset = -g_windowEarlyMax; offset < 0; ++offset) {
@@ -1090,7 +1138,7 @@ namespace {
         if (!g_analyzingWindows || !layer ||
             g_windowScanPhase != WindowScanPhase::Reference) return;
 
-        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        const bool fastRestore = configuredFastWindowRestore();
         if (fastRestore && g_windowCheckpoints.empty()) {
             abortFrameWindowAnalysis(
                 layer,
@@ -1207,7 +1255,7 @@ namespace {
         if (g_windowScanPhase != WindowScanPhase::Candidate) return;
 
         if (layer->m_levelEndAnimationStarted) {
-            finishFrameWindowCandidate(layer, true);
+            finishFrameWindowCandidate(layer, g_windowCandidateReachedShift);
             return;
         }
 
@@ -1267,7 +1315,7 @@ namespace {
         }
 
         if (frameNow >= static_cast<double>(g_windowCandidateEndFrame)) {
-            finishFrameWindowCandidate(layer, true);
+            finishFrameWindowCandidate(layer, g_windowCandidateReachedShift);
         }
     }
 
@@ -1350,6 +1398,8 @@ namespace {
             if (!twoPlayerLevel) local.player2 = false;
             g_windowInputs.push_back(local);
         }
+        std::stable_sort(g_windowInputs.begin(), g_windowInputs.end(),
+            [](auto const& a, auto const& b) { return a.frame < b.frame; });
 
         if (g_windowInputs.empty()) {
             showAlert(
@@ -1366,7 +1416,8 @@ namespace {
             : replayDurationFrames;
         g_windowReferenceEndFrame = std::max(
             localDuration, g_windowInputs.back().frame
-        ) + FRAME_WINDOW_FINAL_TAIL;
+        ) + static_cast<uint64_t>(configuredWindowValidationFrames()) +
+            FRAME_WINDOW_VALIDATION_TAIL + FRAME_WINDOW_FINAL_TAIL;
 
         g_windowTargets.clear();
         g_windowTargets.reserve(g_windowInputs.size());
@@ -1382,7 +1433,7 @@ namespace {
 
         // Practice mode builds the game's dynamic-object save lists. The scan
         // then runs in normal mode while retaining access to checkpoint saves.
-        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        const bool fastRestore = configuredFastWindowRestore();
         if (fastRestore && layer->m_dynamicSaveObjects.empty() &&
             layer->m_activeSaveObjects1.empty() &&
             layer->m_activeSaveObjects2.empty()) {
@@ -1437,13 +1488,10 @@ namespace {
             g_windowLastProcessedFrame = static_cast<uint64_t>(
                 std::max<long long>(0, std::llround(replayFrameNow))
             );
-            if (g_windowScanPhase == WindowScanPhase::Candidate &&
-                replayFrameNow >= static_cast<double>(g_windowShiftedFrame)) {
-                g_windowCandidateReachedShift = true;
-            }
         }
 
         while (g_replayIndex < g_playbackInputs.size()) {
+            const size_t currentPlaybackIndex = g_replayIndex;
             auto const& event = g_playbackInputs[g_replayIndex];
             if (static_cast<double>(event.frame) > replayFrameNow) break;
 
@@ -1456,6 +1504,10 @@ namespace {
             g_injectingReplayInput = true;
             layer->handleButton(event.down, button, !isPlayer2);
             g_injectingReplayInput = false;
+            if (g_analyzingWindows && g_windowScanPhase == WindowScanPhase::Candidate &&
+                currentPlaybackIndex == g_windowCandidatePlaybackIndex) {
+                g_windowCandidateReachedShift = true;
+            }
 
             g_heldButtons[player][button] = event.down;
             ++g_replayIndex;

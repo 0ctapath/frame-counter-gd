@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <chrono>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <utility>
@@ -50,7 +51,7 @@ namespace {
     constexpr int FRAME_WINDOW_FINAL_TAIL = 16;
 
     int configuredWindowScanRadius() {
-        const auto value = Mod::get()->getSettingValue<int64_t>("window-scan-radius");
+        const auto value = Mod::get()->getSettingValue<int64_t>("window-scan-radius-v2");
         return static_cast<int>(std::clamp<int64_t>(value, 1, FRAME_WINDOW_MAX_SCAN_RADIUS));
     }
 
@@ -766,12 +767,17 @@ namespace {
             : 0.0;
         const int maxWindow = configuredWindowScanRadius() * 2 + 1;
         const auto profile = configuredWindowScanProfile();
+        const bool validateUntilEnd = Mod::get()->getSettingValue<bool>("window-validate-until-end");
+        const auto validationLabel = validateUntilEnd
+            ? std::string("level completion / death")
+            : fmt::format("{} next events", configuredWindowValidationEvents());
         for (auto const& result : g_windowResults) if (result.estimated) ++estimatedCount;
 
         std::string report = fmt::format(
-            "Profile: {}{}\nInputs {} ({}P/{}R) | baseline failed {}\nVALID TIMING POSITIONS\n",
+            "Profile: {}{}\nValidation: {} | Range: +/-{} at 240 TPS\nInputs {} ({}P/{}R) | baseline failed {}\nVALID TIMING POSITIONS\n",
             profile,
             profile == "Accurate" ? " (all offsets tested)" : (profile == "Fast" ? " (coarse estimate)" : " (edge estimate)"),
+            validationLabel, configuredWindowScanRadius(),
             g_windowResults.size(), pressCount, releaseCount, noBaseline
         );
 

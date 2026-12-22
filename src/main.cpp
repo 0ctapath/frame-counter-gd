@@ -156,6 +156,8 @@ namespace {
     uint64_t g_windowCandidateEndFrame = 0;
     uint64_t g_windowShiftedFrame = 0;
     uint64_t g_windowReferenceEndFrame = 0;
+    uint64_t g_windowReferenceCompletionFrame = 0;
+    bool g_windowReferenceCompleted = false;
     uint64_t g_windowNextCheckpointFrame = 0;
     uint64_t g_windowLastProcessedFrame = 0;
     double g_windowCurrentFrameFloat = 0.0;
@@ -689,6 +691,12 @@ namespace {
 
     uint64_t windowCandidateEndFrame(size_t targetIndex, uint64_t shiftedFrame) {
         if (Mod::get()->getSettingValue<bool>("window-validate-until-end")) {
+            if (g_windowReferenceCompleted) {
+                return std::min(
+                    g_windowReferenceEndFrame,
+                    g_windowReferenceCompletionFrame + FRAME_WINDOW_VALIDATION_TAIL
+                );
+            }
             return g_windowReferenceEndFrame;
         }
 
@@ -1184,6 +1192,11 @@ namespace {
         if (!g_analyzingWindows || !layer ||
             g_windowScanPhase != WindowScanPhase::Reference) return;
 
+        g_windowReferenceCompleted = layer->m_levelEndAnimationStarted;
+        g_windowReferenceCompletionFrame = static_cast<uint64_t>(std::max<long long>(
+            0, std::llround(g_windowCurrentFrameFloat)
+        ));
+
         const bool fastRestore = configuredFastWindowRestore();
         if (fastRestore && g_windowCheckpoints.empty()) {
             abortFrameWindowAnalysis(
@@ -1236,6 +1249,8 @@ namespace {
         g_injectingReplayInput = false;
 
         g_windowReferenceSamples.clear();
+        g_windowReferenceCompleted = false;
+        g_windowReferenceCompletionFrame = 0;
         const auto checkpointInterval = Mod::get()->getSettingValue<int64_t>("window-checkpoint-interval");
         g_windowNextCheckpointFrame = static_cast<uint64_t>(std::clamp<int64_t>(checkpointInterval, 10, 120));
         g_windowLastProcessedFrame = 0;
@@ -1491,6 +1506,8 @@ namespace {
 
         clearWindowCheckpoints(layer);
         g_windowReferenceSamples.clear();
+        g_windowReferenceCompleted = false;
+        g_windowReferenceCompletionFrame = 0;
         g_windowResults.clear();
         g_windowTargetCursor = 0;
         g_windowCheckpointFailures = 0;

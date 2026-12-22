@@ -45,13 +45,19 @@ namespace {
     uint64_t g_replaySkipBeforeFrame = 0;
     std::array<std::array<bool, 4>, 2> g_heldButtons{};
 
-    constexpr int FRAME_WINDOW_MAX_SCAN_RADIUS = 6;
+    constexpr int FRAME_WINDOW_MAX_SCAN_RADIUS = 12;
     constexpr int FRAME_WINDOW_VALIDATION_TAIL = 2;
     constexpr int FRAME_WINDOW_FINAL_TAIL = 16;
 
     int configuredWindowScanRadius() {
         const auto value = Mod::get()->getSettingValue<int64_t>("window-scan-radius");
         return static_cast<int>(std::clamp<int64_t>(value, 1, FRAME_WINDOW_MAX_SCAN_RADIUS));
+    }
+
+    std::string configuredWindowScanProfile() {
+        const auto value = Mod::get()->getSettingValue<std::string>("window-scan-profile");
+        if (value == "Accurate" || value == "Fast") return value;
+        return "Balanced";
     }
 
     struct FrameWindowResult {
@@ -64,6 +70,7 @@ namespace {
         bool baselineValid = false;
         bool cappedEarly = false;
         bool cappedLate = false;
+        bool estimated = false;
     };
 
     struct WindowSample {
@@ -625,14 +632,15 @@ namespace {
             g_activePlayLayer->m_levelSettings->m_twoPlayerMode;
         const bool targetPlayer2 = target.player2 && twoPlayer;
 
+        const bool checkPastNextInput = Mod::get()->getSettingValue<bool>("window-check-past-next-input");
         for (size_t i = targetIndex + 1; i < g_windowInputs.size(); ++i) {
             const auto& next = g_windowInputs[i];
             const bool nextPlayer2 = next.player2 && twoPlayer;
             if (nextPlayer2 == targetPlayer2) {
-                return std::max<uint64_t>(
-                    shiftedFrame + 1,
-                    next.frame + FRAME_WINDOW_VALIDATION_TAIL
-                );
+                const uint64_t endFrame = checkPastNextInput
+                    ? next.frame + FRAME_WINDOW_VALIDATION_TAIL
+                    : shiftedFrame + FRAME_WINDOW_VALIDATION_TAIL;
+                return std::max<uint64_t>(shiftedFrame + 1, endFrame);
             }
         }
 
@@ -662,6 +670,7 @@ namespace {
         size_t pressCount = 0;
         size_t releaseCount = 0;
         size_t cappedCount = 0;
+        size_t estimatedCount = 0;
         size_t totalWindow = 0;
 
         for (auto const& result : g_windowResults) {
@@ -681,9 +690,13 @@ namespace {
             ? static_cast<double>(totalWindow) / static_cast<double>(g_windowResults.size())
             : 0.0;
         const int maxWindow = configuredWindowScanRadius() * 2 + 1;
+        const auto profile = configuredWindowScanProfile();
+        for (auto const& result : g_windowResults) if (result.estimated) ++estimatedCount;
 
         std::string report = fmt::format(
-            "Inputs {} ({}P/{}R) | baseline failed {}\nVALID TIMING FRAMES\n",
+            "Profile: {}{}\nInputs {} ({}P/{}R) | baseline failed {}\nVALID TIMING POSITIONS\n",
+            profile,
+            profile == "Accurate" ? " (all offsets tested)" : (profile == "Fast" ? " (coarse estimate)" : " (edge estimate)"),
             g_windowResults.size(), pressCount, releaseCount, noBaseline
         );
 
@@ -698,8 +711,8 @@ namespace {
         }
 
         report += fmt::format(
-            "Average {:.2f}F | search bounds reached {}",
-            averageWindow, cappedCount
+            "Average {:.2f}F | search bounds reached {} | approximate inputs {}",
+            averageWindow, cappedCount, estimatedCount
         );
         showAlert("Frame Window Counter", report);
     }
@@ -770,7 +783,8 @@ namespace {
         );
 
         bool restoredCheckpoint = false;
-        if (g_windowHasChosenCheckpoint &&
+        const bool fastRestore = Mod::get()->getSettingValue<bool>("window-fast-restore");
+        if (fastRestore && g_windowHasChosenCheckpoint &&
             g_windowChosenCheckpoint < g_windowCheckpoints.size()) {
             auto const& checkpoint = g_windowCheckpoints[g_windowChosenCheckpoint];
             if (checkpoint.valid &&
@@ -1006,6 +1020,33 @@ namespace {
                 return;
             }
 
+            if (configuredWindowScanProfile() == "Accurate") {
+                // Accurate mode does not assume that survivable timings form one
+                // continuous interval. Test every offset independently.
+                auto& exactResult = g_windowResults.back();
+                exactResult.width = 1; // the recorded timing survived
+                exactResult.estimated = false;
+                g_windowLinearOffsets.clear();
+                g_windowLinearCursor = 0;
+                for (int offset = -g_windowEarlyMax; offset < 0; ++offset) {
+                    g_windowLinearOffsets.push_back(offset);
+                }
+                for (int offset = 1; offset <= g_windowLateMax; ++offset) {
+                    g_windowLinearOffsets.push_back(offset);
+                }
+                if (g_windowLinearOffsets.empty()) {
+                    ++g_windowTargetCursor;
+                    startWindowTarget(layer);
+                    return;
+                }
+                g_windowSearchSide = 2;
+                g_windowCandidateOffset = g_windowLinearOffsets.front();
+                beginFrameWindowCandidate(layer);
+                return;
+            }
+
+            auto& estimatedResult = g_windowResults.back();
+            estimatedResult.estimated = true;
             startWindowSide(layer, -1);
             return;
         }
@@ -1024,9 +1065,10 @@ namespace {
                     finishWindowSide(layer);
                     return;
                 }
+                const int multiplier = configuredWindowScanProfile() == "Fast" ? 4 : 2;
                 g_windowProbe = std::min(
                     g_windowSearchMax,
-                    std::max(g_windowLastGood + 1, g_windowLastGood * 2)
+                    std::max(g_windowLastGood + 1, g_windowLastGood * multiplier)
                 );
             }
         } else {
@@ -1325,8 +1367,14 @@ namespace {
 
         g_windowTargets.clear();
         g_windowTargets.reserve(g_windowInputs.size());
+        const bool countReleases = Mod::get()->getSettingValue<bool>("window-count-releases");
         for (size_t i = 0; i < g_windowInputs.size(); ++i) {
+            if (!countReleases && !g_windowInputs[i].down) continue;
             g_windowTargets.push_back(i);
+        }
+        if (g_windowTargets.empty()) {
+            showAlert("Frame Window Counter", "There are no inputs selected for counting. Enable release counting or use a macro with press events.");
+            return;
         }
 
         // Practice mode builds the game's dynamic-object save lists. The scan
